@@ -1,9 +1,29 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { CheckCircle2, Eye, KeyRound, Plus, Save, Search, Trash2, Youtube } from 'lucide-react'
+import {
+  ArrowUp,
+  CheckCircle2,
+  Eye,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  KeyRound,
+  Plus,
+  Save,
+  Search,
+  Trash2,
+  Youtube,
+} from 'lucide-react'
 import { api } from '../api'
-import type { AdminSettings, InspectedElement, Speaker, YouTubeStatus } from '../types'
+import type {
+  AdminSettings,
+  InspectedElement,
+  Speaker,
+  StorageBrowseResponse,
+  StorageRootItem,
+  YouTubeStatus,
+} from '../types'
 
-type TabKey = 'speakers' | 'youtube' | 'nucleus' | 'accounts'
+type TabKey = 'speakers' | 'storage' | 'youtube' | 'nucleus' | 'accounts'
 
 export function AdminSettingsPage() {
   const [tab, setTab] = useState<TabKey>('speakers')
@@ -44,12 +64,21 @@ export function AdminSettingsPage() {
   const [targetUser, setTargetUser] = useState<'volunteer' | 'admin'>('volunteer')
   const [newPassword, setNewPassword] = useState('')
 
+  // Storage state
+  const [storageRoots, setStorageRoots] = useState<StorageRootItem[]>([])
+  const [incomingDirInput, setIncomingDirInput] = useState('')
+  const [archiveDirInput, setArchiveDirInput] = useState('')
+  const [browseData, setBrowseData] = useState<StorageBrowseResponse | null>(null)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [browsing, setBrowsing] = useState(false)
+
   async function loadAll() {
-    const [spk, cfg, yt, sel] = await Promise.all([
+    const [spk, cfg, yt, sel, rootsRes] = await Promise.all([
       api.getSpeakers(true),
       api.getAdminSettings(),
       api.getYouTubeStatus(),
       api.getNucleusSelectors(),
+      api.getStorageRoots(),
     ])
     setSpeakers(spk)
     setAdminSettings(cfg)
@@ -61,6 +90,17 @@ export function AdminSettingsPage() {
     setNucleusEmail(cfg.nucleus_email)
     setYtStatus(yt)
     setSelectorsText(JSON.stringify(sel, null, 2))
+    setStorageRoots(rootsRes.roots)
+    setIncomingDirInput(rootsRes.incoming_dir || rootsRes.effective_incoming_dir)
+    setArchiveDirInput(rootsRes.archive_dir || rootsRes.effective_archive_dir)
+    const firstValidRoot = rootsRes.roots.find((r) => r.exists)
+    if (firstValidRoot) {
+      try {
+        setBrowseData(await api.browseStorage(firstValidRoot.path))
+      } catch {
+        setBrowseData(null)
+      }
+    }
   }
 
   useEffect(() => {
@@ -223,6 +263,63 @@ export function AdminSettingsPage() {
     }
   }
 
+  async function openStoragePath(path: string) {
+    setBrowsing(true)
+    setError(null)
+    try {
+      setBrowseData(await api.browseStorage(path))
+    } catch (err) {
+      fail(err)
+    } finally {
+      setBrowsing(false)
+    }
+  }
+
+  async function handleSaveStoragePaths(e: FormEvent) {
+    e.preventDefault()
+    try {
+      const updated = await api.updateAdminSettings({
+        incoming_dir: incomingDirInput.trim(),
+        archive_dir: archiveDirInput.trim(),
+      })
+      setAdminSettings(updated)
+      const rootsRes = await api.getStorageRoots()
+      setStorageRoots(rootsRes.roots)
+      setIncomingDirInput(rootsRes.incoming_dir || rootsRes.effective_incoming_dir)
+      setArchiveDirInput(rootsRes.archive_dir || rootsRes.effective_archive_dir)
+      notify('Storage Incoming & Archive folders saved.')
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  async function handleResetStorageDefaults() {
+    try {
+      const updated = await api.updateAdminSettings({
+        incoming_dir: '',
+        archive_dir: '',
+      })
+      setAdminSettings(updated)
+      setIncomingDirInput(updated.effective_incoming_dir)
+      setArchiveDirInput(updated.effective_archive_dir)
+      notify('Reset Incoming & Archive folders to container defaults.')
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  async function handleCreateSubfolder() {
+    if (!browseData || !newFolderName.trim()) return
+    try {
+      await api.createStorageFolder(browseData.current_path, newFolderName.trim())
+      setNewFolderName('')
+      await openStoragePath(browseData.current_path)
+      notify('Created folder.')
+    } catch (err) {
+      fail(err)
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div>
@@ -236,6 +333,7 @@ export function AdminSettingsPage() {
         {(
           [
             ['speakers', 'Speakers'],
+            ['storage', 'Storage Pools & Folders'],
             ['youtube', 'YouTube & Template'],
             ['nucleus', 'Nucleus & Selectors'],
             ['accounts', 'Passwords'],
@@ -311,6 +409,209 @@ export function AdminSettingsPage() {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'storage' && (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleSaveStoragePaths}
+            className="space-y-4 rounded-xl border border-stone-200 bg-white p-5 shadow-xs"
+          >
+            <div className="flex items-start gap-3">
+              <HardDrive className="mt-0.5 h-5 w-5 text-amber-600" />
+              <div>
+                <h2 className="text-sm font-bold text-stone-900">
+                  TrueNAS Storage Pools &amp; Folders
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Select which mounted pool folders to use for Incoming recordings and permanent
+                  Archive storage. Mount pools in TrueNAS YAML under{' '}
+                  <code className="rounded bg-stone-100 px-1 py-0.5">/storage/&lt;pool&gt;</code>{' '}
+                  (e.g. <code className="rounded bg-stone-100 px-1 py-0.5">/mnt/main:/storage/main</code>).
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-stone-700">
+                  Incoming Folder Path
+                </label>
+                <input
+                  type="text"
+                  value={incomingDirInput}
+                  onChange={(e) => setIncomingDirInput(e.target.value)}
+                  placeholder="/storage/main/apps/sermon-poster/incoming"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                />
+                {adminSettings && (
+                  <p className="mt-1 text-[11px] text-stone-500">
+                    Active: <code>{adminSettings.effective_incoming_dir}</code>
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-stone-700">
+                  Archive Folder Path
+                </label>
+                <input
+                  type="text"
+                  value={archiveDirInput}
+                  onChange={(e) => setArchiveDirInput(e.target.value)}
+                  placeholder="/storage/main/apps/sermon-poster/archive"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                />
+                {adminSettings && (
+                  <p className="mt-1 text-[11px] text-stone-500">
+                    Active: <code>{adminSettings.effective_archive_dir}</code>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+              >
+                <Save className="h-4 w-4" /> Save Storage Paths
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleResetStorageDefaults()}
+                className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+              >
+                Reset to Defaults
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-stone-600">
+                Mounted Pools &amp; Folder Browser
+              </h3>
+              <div className="flex flex-wrap gap-1.5">
+                {storageRoots.map((root) => (
+                  <button
+                    key={root.path}
+                    type="button"
+                    disabled={!root.exists}
+                    onClick={() => void openStoragePath(root.path)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      browseData?.current_path === root.path
+                        ? 'border-stone-900 bg-stone-900 text-white'
+                        : root.exists
+                          ? 'border-stone-300 bg-stone-50 text-stone-700 hover:bg-stone-100'
+                          : 'border-stone-200 bg-stone-50 text-stone-400 cursor-not-allowed'
+                    }`}
+                  >
+                    {root.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {browseData ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {browseData.parent_path && (
+                      <button
+                        type="button"
+                        disabled={browsing}
+                        onClick={() => void openStoragePath(browseData.parent_path!)}
+                        className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" /> Up
+                      </button>
+                    )}
+                    <code className="truncate text-xs font-semibold text-stone-800">
+                      {browseData.current_path}
+                    </code>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIncomingDirInput(browseData.current_path)}
+                      className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Use as Incoming
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArchiveDirInput(browseData.current_path)}
+                      className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      Use as Archive
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    placeholder="New folder name inside current directory..."
+                    className="flex-1 rounded-lg border border-stone-300 px-3 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newFolderName.trim() || !browseData.writable}
+                    onClick={() => void handleCreateSubfolder()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" /> Create Folder
+                  </button>
+                </div>
+
+                <div className="max-h-60 divide-y divide-stone-200 overflow-y-auto rounded-lg border border-stone-200">
+                  {browseData.directories.length === 0 ? (
+                    <p className="p-4 text-xs text-stone-500">No subfolders in this directory.</p>
+                  ) : (
+                    browseData.directories.map((dir) => (
+                      <div
+                        key={dir.path}
+                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-stone-50"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void openStoragePath(dir.path)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium text-stone-800 hover:text-amber-700"
+                        >
+                          <Folder className="h-4 w-4 shrink-0 text-amber-600" />
+                          <span className="truncate">{dir.name}</span>
+                        </button>
+                        <div className="flex shrink-0 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setIncomingDirInput(dir.path)}
+                            className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                          >
+                            Set Incoming
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setArchiveDirInput(dir.path)}
+                            className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                          >
+                            Set Archive
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-stone-500">
+                Select a mounted storage root above to browse or create folders.
+              </p>
+            )}
           </div>
         </div>
       )}

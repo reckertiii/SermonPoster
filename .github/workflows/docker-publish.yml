@@ -23,7 +23,8 @@ jobs:
         run: pip install -e ".[dev]"
 
       - name: Run pytest
-        run: pytest backend/tests -v
+        working-directory: backend
+        run: pytest tests -v
 
       - name: Set up Node 22
         uses: actions/setup-node@v4

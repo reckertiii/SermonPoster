@@ -3,14 +3,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from app.config import get_settings
 from app.database import get_all_settings_masked, get_setting, set_setting
-from app.models import AdminSettingsResponse, AdminSettingsUpdate, PublicSettingsResponse
+from app.models import (
+    AdminSettingsResponse,
+    AdminSettingsUpdate,
+    PublicSettingsResponse,
+    StorageMkdirRequest,
+)
 from app.security import AuthenticatedUser, get_current_user, require_admin
-from app.services import nucleus
+from app.services import nucleus, storage
 from app.template_engine import DEFAULT_CHURCH_NAME, DEFAULT_FOOTER_TEMPLATE, most_recent_sunday
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -78,7 +83,76 @@ def update_admin_settings(
             is_encrypted=True,
             settings=cfg,
         )
+    if payload.incoming_dir is not None:
+        raw_inc = payload.incoming_dir.strip()
+        if not raw_inc:
+            set_setting("incoming_dir", "", is_encrypted=False, settings=cfg)
+        else:
+            try:
+                resolved_inc = storage.validate_storage_dir(raw_inc, cfg)
+                resolved_inc.mkdir(parents=True, exist_ok=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            set_setting("incoming_dir", str(resolved_inc), is_encrypted=False, settings=cfg)
+    if payload.archive_dir is not None:
+        raw_arch = payload.archive_dir.strip()
+        if not raw_arch:
+            set_setting("archive_dir", "", is_encrypted=False, settings=cfg)
+        else:
+            try:
+                resolved_arch = storage.validate_storage_dir(raw_arch, cfg)
+                resolved_arch.mkdir(parents=True, exist_ok=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            set_setting("archive_dir", str(resolved_arch), is_encrypted=False, settings=cfg)
     return AdminSettingsResponse(**get_all_settings_masked(cfg))
+
+
+@router.get("/storage/roots")
+def get_storage_roots(
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    cfg = get_settings()
+    masked = get_all_settings_masked(cfg)
+    return {
+        "roots": storage.list_storage_roots(cfg),
+        "incoming_dir": masked["incoming_dir"],
+        "archive_dir": masked["archive_dir"],
+        "effective_incoming_dir": masked["effective_incoming_dir"],
+        "effective_archive_dir": masked["effective_archive_dir"],
+        "storage_root_dir": masked["storage_root_dir"],
+    }
+
+
+@router.get("/storage/browse")
+def browse_storage(
+    path: str = Query(..., min_length=1),
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    cfg = get_settings()
+    try:
+        return storage.browse_storage_dir(path, cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/storage/mkdir", status_code=201)
+def create_storage_folder(
+    payload: StorageMkdirRequest,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, str]:
+    cfg = get_settings()
+    try:
+        created = storage.create_storage_subdir(
+            payload.parent_path, payload.folder_name, cfg
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"created_path": str(created)}
 
 
 @router.get("/nucleus-selectors")

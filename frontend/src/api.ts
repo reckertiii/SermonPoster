@@ -5,6 +5,8 @@ import type {
   PublicSettings,
   SermonJob,
   Speaker,
+  StorageBrowseResponse,
+  StorageRootsResponse,
   UploadedFile,
   User,
   YouTubePlaylist,
@@ -115,6 +117,17 @@ export const api = {
     request<AdminSettings>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+
+  getStorageRoots: () => request<StorageRootsResponse>('/api/settings/storage/roots'),
+  browseStorage: (path: string) =>
+    request<StorageBrowseResponse>(
+      `/api/settings/storage/browse?path=${encodeURIComponent(path)}`,
+    ),
+  createStorageFolder: (parent_path: string, folder_name: string) =>
+    request<{ created_path: string }>('/api/settings/storage/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ parent_path, folder_name }),
     }),
 
   getYouTubeStatus: () => request<YouTubeStatus>('/api/youtube/status'),

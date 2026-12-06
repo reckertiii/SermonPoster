@@ -60,6 +60,40 @@ export interface AdminSettings {
   youtube_client_id: string
   has_youtube_client_secret: boolean
   has_youtube_token: boolean
+  incoming_dir: string
+  archive_dir: string
+  effective_incoming_dir: string
+  effective_archive_dir: string
+  storage_root_dir: string
+}
+
+export interface StorageRootItem {
+  name: string
+  path: string
+  exists: boolean
+  writable: boolean
+}
+
+export interface StorageDirEntry {
+  name: string
+  path: string
+  writable: boolean
+}
+
+export interface StorageRootsResponse {
+  roots: StorageRootItem[]
+  incoming_dir: string
+  archive_dir: string
+  effective_incoming_dir: string
+  effective_archive_dir: string
+  storage_root_dir: string
+}
+
+export interface StorageBrowseResponse {
+  current_path: string
+  parent_path: string | null
+  writable: boolean
+  directories: StorageDirEntry[]
 }
 
 export interface JobLogEntry {

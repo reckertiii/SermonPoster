@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterator
 
 from app.config import Settings, get_settings
@@ -86,6 +87,8 @@ DEFAULT_SETTINGS_VALUES: dict[str, tuple[str, bool]] = {
     "youtube_client_id": ("", False),
     "youtube_client_secret": ("", True),
     "youtube_token_json": ("", True),
+    "incoming_dir": ("", False),
+    "archive_dir": ("", False),
 }
 
 
@@ -236,6 +239,9 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
             return bool(SecretBox(cfg).decrypt(row["value"]))
         return bool(row["value"])
 
+    incoming_override = plain("incoming_dir", "").strip()
+    archive_override = plain("archive_dir", "").strip()
+
     return {
         "church_name": plain("church_name", DEFAULT_CHURCH_NAME),
         "footer_template": plain("footer_template", DEFAULT_FOOTER_TEMPLATE),
@@ -246,6 +252,19 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
         "youtube_client_id": plain("youtube_client_id", ""),
         "has_youtube_client_secret": has_secret("youtube_client_secret"),
         "has_youtube_token": has_secret("youtube_token_json"),
+        "incoming_dir": incoming_override,
+        "archive_dir": archive_override,
+        "effective_incoming_dir": (
+            str(Path(incoming_override).resolve())
+            if incoming_override
+            else str(cfg.incoming_dir.resolve())
+        ),
+        "effective_archive_dir": (
+            str(Path(archive_override).resolve())
+            if archive_override
+            else str(cfg.archive_dir.resolve())
+        ),
+        "storage_root_dir": str(cfg.storage_root_dir.resolve()),
     }
 
 

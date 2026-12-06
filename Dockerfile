@@ -14,6 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     CONFIG_DIR=/config \
     INCOMING_DIR=/incoming \
     ARCHIVE_DIR=/archive \
+    STORAGE_ROOT_DIR=/storage \
     TMP_UPLOAD_DIR=/tmp/uploads \
     STATIC_DIR=/app/static \
     PORT=8080
@@ -27,7 +28,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY backend/app ./app
 COPY --from=frontend-builder /build/frontend/dist ./static
 
-RUN mkdir -p /config /incoming /archive /tmp/uploads
+RUN mkdir -p /config /incoming /archive /storage /tmp/uploads
 
 EXPOSE 8080
 

@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     config_dir: Path = Path("./data/config")
     incoming_dir: Path = Path("./data/incoming")
     archive_dir: Path = Path("./data/archive")
+    storage_root_dir: Path = Path("./data/storage")
     tmp_upload_dir: Path = Path("./data/tmp_uploads")
     static_dir: Path | None = None
 
@@ -54,6 +55,7 @@ class Settings(BaseSettings):
             self.config_dir,
             self.incoming_dir,
             self.archive_dir,
+            self.storage_root_dir,
             self.tmp_upload_dir,
             self.staging_dir,
             self.debug_dir,

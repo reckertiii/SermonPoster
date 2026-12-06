@@ -10,16 +10,15 @@ A self-hosted TrueNAS SCALE web application for **Grace Christian Fellowship Cor
 
 ## 1. TrueNAS SCALE Deployment ("Install via YAML")
 
-1. Create three datasets on your TrueNAS pool (adjust pool/path names as needed):
-   - `/mnt/tank/apps/sermon-poster/config` — SQLite DB, encrypted credentials, debug screenshots, and `nucleus_selectors.json`
-   - `/mnt/tank/media/sermons/incoming` — Optional SMB share where volunteers drop Sunday video/audio files
-   - `/mnt/tank/media/sermons/archive` — Permanent organized sermon archive
+1. Pick your TrueNAS storage pool (for example `main`, where your apps live under `/mnt/main/apps`):
+   - Mount `/mnt/main/apps/sermon-poster/config:/config` (stores SQLite DB, encrypted credentials, debug screenshots, and `nucleus_selectors.json`).
+   - Mount `/mnt/main:/storage/main` (and optionally any second pool like `/mnt/media:/storage/media`) so you can browse, create, and switch your **Incoming** and **Archive** folders directly inside **Admin Settings → Storage Pools & Folders** without editing the TrueNAS YAML again.
 2. **Pre-built Docker image (GitHub Actions + GHCR):** Pushing to `main` automatically runs `pytest` + the frontend TypeScript/Vite build and publishes `ghcr.io/reckertiii/sermonposter:latest` via [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml).
    - **Important:** Make sure the `sermonposter` package visibility under your GitHub Packages settings is set to **Public** (or log into `ghcr.io` on TrueNAS) so TrueNAS SCALE can pull `ghcr.io/reckertiii/sermonposter:latest` cleanly.
    - *(Optional local build)*: You can also build directly from source with `docker build -t gcf-sermon-poster:latest .`.
-3. In TrueNAS SCALE UI, go to **Apps → Discover Apps → Custom App (Install via YAML)** and paste [`docker-compose.yml`](docker-compose.yml), updating the volume paths and `APP_SECRET_KEY` / default passwords.
+3. In TrueNAS SCALE UI, go to **Apps → Discover Apps → Custom App (Install via YAML)** and paste [`docker-compose.yml`](docker-compose.yml), updating the pool mounts, port (e.g., `8080:8080` or `9081:8080`), and `APP_SECRET_KEY` / default passwords (avoid unescaped `$` signs in YAML values, or escape as `$$`).
 4. Keep `shm_size: "1gb"` in the YAML so headless Chromium has sufficient shared memory.
-5. Open `http://<truenas-ip>:8080` and sign in as `admin` (default password from `DEFAULT_ADMIN_PASSWORD`), then immediately update both `admin` and `volunteer` passwords under **Admin Settings → Passwords**.
+5. Open `http://<truenas-ip>:8080` (or your chosen host port) and sign in as `admin` (default password from `DEFAULT_ADMIN_PASSWORD`), then immediately update both `admin` and `volunteer` passwords under **Admin Settings → Passwords** and verify your **Incoming** / **Archive** folders under **Admin Settings → Storage Pools & Folders**.
 
 ---
 

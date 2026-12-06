@@ -70,6 +70,11 @@ class AdminSettingsResponse(BaseModel):
     youtube_client_id: str
     has_youtube_client_secret: bool
     has_youtube_token: bool
+    incoming_dir: str
+    archive_dir: str
+    effective_incoming_dir: str
+    effective_archive_dir: str
+    storage_root_dir: str
 
 
 class AdminSettingsUpdate(BaseModel):
@@ -81,6 +86,13 @@ class AdminSettingsUpdate(BaseModel):
     nucleus_password: str | None = None
     youtube_client_id: str | None = None
     youtube_client_secret: str | None = None
+    incoming_dir: str | None = None
+    archive_dir: str | None = None
+
+
+class StorageMkdirRequest(BaseModel):
+    parent_path: str = Field(min_length=1)
+    folder_name: str = Field(min_length=1, max_length=120)
 
 
 class YouTubePlaylistCreate(BaseModel):

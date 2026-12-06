@@ -1,0 +1,123 @@
+export type UserRole = 'admin' | 'volunteer'
+
+export interface User {
+  id: number
+  username: string
+  role: UserRole
+}
+
+export interface Speaker {
+  id: number
+  name: string
+  active: boolean
+  created_at: string
+}
+
+export interface IncomingFile {
+  relative_path: string
+  name: string
+  kind: 'video' | 'audio'
+  size_bytes: number
+  modified_at: string
+}
+
+export interface UploadedFile {
+  staging_path: string
+  original_name: string
+  category: 'video' | 'audio' | 'thumbnail'
+  size_bytes: number
+  warning?: string | null
+}
+
+export interface YouTubePlaylist {
+  id: string
+  title: string
+  item_count: number
+}
+
+export interface YouTubeStatus {
+  configured: boolean
+  connected: boolean
+  channel_title: string | null
+  channel_id: string | null
+  error: string | null
+}
+
+export interface PublicSettings {
+  church_name: string
+  footer_template: string
+  youtube_default_visibility: 'private' | 'unlisted' | 'public'
+  default_sermon_date: string
+}
+
+export interface AdminSettings {
+  church_name: string
+  footer_template: string
+  youtube_default_visibility: 'private' | 'unlisted' | 'public'
+  nucleus_url: string
+  nucleus_email: string
+  has_nucleus_password: boolean
+  youtube_client_id: string
+  has_youtube_client_secret: boolean
+  has_youtube_token: boolean
+}
+
+export interface JobLogEntry {
+  timestamp: string
+  level: string
+  stage: string
+  message: string
+}
+
+export interface SermonJob {
+  id: string
+  status: 'pending' | 'running' | 'completed' | 'failed'
+  current_stage: string
+  progress_percent: number
+  title: string
+  sermon_date: string
+  speaker_name: string
+  is_guest_speaker: boolean
+  scripture: string
+  description: string
+  playlist_id: string
+  playlist_name: string
+  create_new_playlist: boolean
+  visibility: 'private' | 'unlisted' | 'public'
+  video_source: 'incoming' | 'upload'
+  video_path: string
+  audio_source: 'incoming' | 'upload'
+  audio_path: string
+  thumbnail_path: string | null
+  rendered_title: string
+  rendered_description: string
+  youtube_status: string
+  youtube_video_id: string
+  youtube_url: string
+  youtube_error: string
+  nucleus_status: string
+  nucleus_sermon_url: string
+  nucleus_error: string
+  archive_status: string
+  archive_dir: string
+  archive_video_path: string
+  archive_audio_path: string
+  archive_error: string
+  logs: JobLogEntry[]
+  screenshots: string[]
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface InspectedElement {
+  tag: string
+  type: string
+  name: string
+  id: string
+  placeholder: string
+  aria_label: string
+  role: string
+  accept: string
+  text: string
+}

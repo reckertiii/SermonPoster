@@ -1,0 +1,23 @@
+services:
+  sermon-poster:
+    image: ghcr.io/reckertiii/sermonposter:latest
+    container_name: gcf-sermon-poster
+    restart: unless-stopped
+    shm_size: "1gb"
+    ports:
+      - "8080:8080"
+    environment:
+      CONFIG_DIR: /config
+      INCOMING_DIR: /incoming
+      ARCHIVE_DIR: /archive
+      TMP_UPLOAD_DIR: /tmp/uploads
+      STATIC_DIR: /app/static
+      APP_SECRET_KEY: "replace-with-a-long-random-secret-key"
+      DEFAULT_ADMIN_PASSWORD: "gcf-admin-change-me"
+      DEFAULT_VOLUNTEER_PASSWORD: "gcf-volunteer-change-me"
+      # Optional: set if exposing via HTTPS reverse proxy for OAuth callback
+      PUBLIC_BASE_URL: ""
+    volumes:
+      - /mnt/tank/apps/sermon-poster/config:/config
+      - /mnt/tank/media/sermons/incoming:/incoming
+      - /mnt/tank/media/sermons/archive:/archive

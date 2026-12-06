@@ -65,7 +65,12 @@ def update_admin_settings(
             settings=cfg,
         )
     if payload.nucleus_url is not None:
-        set_setting("nucleus_url", payload.nucleus_url.strip(), is_encrypted=False, settings=cfg)
+        clean_nucleus_url = payload.nucleus_url.strip()
+        set_setting("nucleus_url", clean_nucleus_url, is_encrypted=False, settings=cfg)
+        if clean_nucleus_url:
+            current_sel = nucleus.load_nucleus_selectors(cfg)
+            current_sel["login_url"] = clean_nucleus_url
+            nucleus.save_nucleus_selectors(current_sel, cfg)
     if payload.nucleus_email is not None:
         set_setting("nucleus_email", payload.nucleus_email.strip(), is_encrypted=False, settings=cfg)
     if payload.nucleus_password is not None and payload.nucleus_password != "":

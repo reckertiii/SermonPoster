@@ -10,8 +10,11 @@ from playwright.async_api import Locator, Page, TimeoutError as PlaywrightTimeou
 from app.config import Settings, get_settings
 from app.database import get_setting
 
+LEGACY_LOGIN_URL = "https://app.nucleus.church/login"
+DEFAULT_LOGIN_URL = "https://app.nucleus.church/accounts/sign-in"
+
 DEFAULT_NUCLEUS_SELECTORS: dict[str, Any] = {
-    "login_url": "https://app.nucleus.church/login",
+    "login_url": DEFAULT_LOGIN_URL,
     "sermons_url": "https://app.nucleus.church/sermons",
     "email_input": 'input[type="email"], input[name="email"], input[placeholder*="email" i]',
     "password_input": 'input[type="password"], input[name="password"]',
@@ -52,6 +55,9 @@ def load_nucleus_selectors(settings: Settings | None = None) -> dict[str, Any]:
         if isinstance(loaded, dict):
             merged = dict(DEFAULT_NUCLEUS_SELECTORS)
             merged.update(loaded)
+            if str(merged.get("login_url", "")).strip() == LEGACY_LOGIN_URL:
+                merged["login_url"] = DEFAULT_LOGIN_URL
+                path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
             return merged
     except json.JSONDecodeError:
         pass
@@ -100,14 +106,25 @@ async def _capture_screenshot(page: Page, screenshot_dir: Path, name: str) -> st
     return safe_name
 
 
+def _resolve_login_url(selectors: dict[str, Any], cfg: Settings) -> str:
+    nucleus_url = get_setting("nucleus_url", cfg).strip()
+    if nucleus_url and nucleus_url.rstrip("/") != "https://app.nucleus.church":
+        return nucleus_url
+    sel_url = str(selectors.get("login_url") or "").strip()
+    if sel_url and sel_url != LEGACY_LOGIN_URL:
+        return sel_url
+    return DEFAULT_LOGIN_URL
+
+
 async def _login_nucleus(
     page: Page,
     selectors: dict[str, Any],
     email: str,
     password: str,
     timeout_ms: int,
+    cfg: Settings,
 ) -> None:
-    login_url = str(selectors.get("login_url") or "https://app.nucleus.church/login")
+    login_url = _resolve_login_url(selectors, cfg)
     await page.goto(login_url, wait_until="domcontentloaded", timeout=timeout_ms)
 
     email_loc = await _find_first_locator(page, str(selectors["email_input"]), timeout_ms)
@@ -127,7 +144,7 @@ async def _login_nucleus(
     await page.wait_for_timeout(int(selectors.get("post_login_wait_ms", 4000)))
 
     # Check if still on login page with visible password input
-    if "login" in page.url.lower():
+    if any(tok in page.url.lower() for tok in ("login", "sign-in", "signin")):
         still_login = await _find_first_locator(
             page, str(selectors["password_input"]), timeout_ms=2000
         )
@@ -258,7 +275,7 @@ async def test_connection(
         context = await browser.new_context(viewport={"width": 1440, "height": 900})
         page = await context.new_page()
         try:
-            await _login_nucleus(page, selectors, email, password, timeout_ms)
+            await _login_nucleus(page, selectors, email, password, timeout_ms, cfg)
             shot = await _capture_screenshot(page, screenshot_dir, "nucleus_test_login.png")
             return {
                 "ok": True,
@@ -296,7 +313,7 @@ async def inspect_sermon_form(
         context = await browser.new_context(viewport={"width": 1440, "height": 900})
         page = await context.new_page()
         try:
-            await _login_nucleus(page, selectors, email, password, timeout_ms)
+            await _login_nucleus(page, selectors, email, password, timeout_ms, cfg)
             await _open_create_sermon(page, selectors, timeout_ms)
             shot = await _capture_screenshot(page, screenshot_dir, "nucleus_form_inspect.png")
             elements = await page.evaluate(
@@ -366,7 +383,7 @@ async def publish_sermon(
         page = await context.new_page()
         try:
             log_cb("Logging into Nucleus...")
-            await _login_nucleus(page, selectors, email, password, timeout_ms)
+            await _login_nucleus(page, selectors, email, password, timeout_ms, cfg)
 
             log_cb("Navigating to Nucleus Create Sermon form...")
             await _open_create_sermon(page, selectors, timeout_ms)

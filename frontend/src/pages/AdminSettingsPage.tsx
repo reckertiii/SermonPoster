@@ -218,6 +218,9 @@ export function AdminSettingsPage() {
       setNucleusPassword('')
 
       const parsed = JSON.parse(selectorsText) as Record<string, unknown>
+      if (nucleusUrl.trim()) {
+        parsed.login_url = nucleusUrl.trim()
+      }
       const savedSel = await api.updateNucleusSelectors(parsed)
       setSelectorsText(JSON.stringify(savedSel, null, 2))
       notify('Nucleus credentials and selectors saved.')
@@ -764,12 +767,13 @@ export function AdminSettingsPage() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Nucleus Base URL
+                  Nucleus Login URL
                 </label>
                 <input
                   type="url"
                   value={nucleusUrl}
                   onChange={(e) => setNucleusUrl(e.target.value)}
+                  placeholder="https://app.nucleus.church/accounts/sign-in"
                   className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
                 />
               </div>

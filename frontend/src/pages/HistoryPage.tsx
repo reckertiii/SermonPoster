@@ -96,7 +96,13 @@ export function HistoryPage() {
                     <StatusBadge status={job.status} />
                   </div>
                   <p className="text-xs text-stone-500">
-                    {job.sermon_date} · {job.speaker_name}
+                    {job.sermon_date} ·{' '}
+                    {job.speaker_title &&
+                    !job.speaker_name
+                      .toLowerCase()
+                      .startsWith(`${job.speaker_title.toLowerCase()} `)
+                      ? `${job.speaker_title} ${job.speaker_name}`
+                      : job.speaker_name}
                     {job.playlist_name ? ` · Series: ${job.playlist_name}` : ''}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-stone-600">

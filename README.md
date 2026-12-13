@@ -18,7 +18,15 @@ A self-hosted TrueNAS SCALE web application for **Grace Christian Fellowship Cor
    - *(Optional local build)*: You can also build directly from source with `docker build -t gcf-sermon-poster:latest .`.
 3. In TrueNAS SCALE UI, go to **Apps → Discover Apps → Custom App (Install via YAML)** and paste [`docker-compose.yml`](docker-compose.yml), updating the pool mounts, port (e.g., `8080:8080` or `9081:8080`), and `APP_SECRET_KEY` / default passwords (avoid unescaped `$` signs in YAML values, or escape as `$$`).
 4. Keep `shm_size: "1gb"` in the YAML so headless Chromium has sufficient shared memory.
-5. Open `http://<truenas-ip>:8080` (or your chosen host port) and sign in as `admin` (default password from `DEFAULT_ADMIN_PASSWORD`), then immediately update both `admin` and `volunteer` passwords under **Admin Settings → Passwords** and verify your **Incoming** / **Archive** folders under **Admin Settings → Storage Pools & Folders**.
+5. Open `http://<truenas-ip>:8080` (or your chosen host port) and sign in as `admin` (default password from `DEFAULT_ADMIN_PASSWORD`), then immediately manage users and update passwords under **Admin Settings → Users & Passwords**, configure **Speakers** (with optional YouTube titles like `Pastor` kept separate from plain Nucleus names), and verify your **Incoming** / **Archive** folders (Local/Pool or SMB share) under **Admin Settings → Storage (Local & SMB)**.
+
+---
+
+## Key Admin Features
+
+- **Local & SMB Storage:** Under **Admin Settings → Storage (Local & SMB)**, both **Incoming** and **Archive** can independently point to mounted TrueNAS pool folders or directly to SMB network shares (with connection testing, folder browsing, and subfolder creation).
+- **Speaker Titles vs. Nucleus Names:** Under **Admin Settings → Speakers**, assign an optional title (e.g., `Pastor`, `Dr.`) alongside each speaker's plain name. YouTube descriptions include the full `Title + Name`, while Nucleus automation receives only the plain `Name`.
+- **Users & Passwords:** Under **Admin Settings → Users & Passwords**, admins can create new `admin` or `volunteer` accounts, change roles, reset passwords, and delete accounts.
 
 ---
 

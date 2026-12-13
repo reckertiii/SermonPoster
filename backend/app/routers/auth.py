@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.database import get_db, utc_now_iso
 from app.models import LoginRequest, PasswordChangeRequest, UserResponse
 from app.security import (
@@ -18,8 +18,18 @@ from app.security import (
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+def _is_https_request(request: Request, cfg: Settings) -> bool:
+    if cfg.public_base_url.strip().lower().startswith("https://"):
+        return True
+    if request.url.scheme == "https":
+        return True
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    first_proto = forwarded_proto.split(",")[0].strip().lower()
+    return first_proto == "https"
+
+
 @router.post("/login", response_model=UserResponse)
-def login(payload: LoginRequest, response: Response) -> UserResponse:
+def login(payload: LoginRequest, request: Request, response: Response) -> UserResponse:
     cfg = get_settings()
     username = payload.username.strip().lower()
     with get_db(cfg) as conn:
@@ -40,6 +50,7 @@ def login(payload: LoginRequest, response: Response) -> UserResponse:
         value=token,
         httponly=True,
         samesite="lax",
+        secure=_is_https_request(request, cfg),
         max_age=cfg.session_ttl_hours * 3600,
         path="/",
     )
@@ -47,8 +58,14 @@ def login(payload: LoginRequest, response: Response) -> UserResponse:
 
 
 @router.post("/logout")
-def logout(response: Response) -> dict[str, bool]:
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+def logout(request: Request, response: Response) -> dict[str, bool]:
+    cfg = get_settings()
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=_is_https_request(request, cfg),
+        samesite="lax",
+    )
     return {"ok": True}
 
 
@@ -63,13 +80,14 @@ def change_password(
     _admin: AuthenticatedUser = Depends(require_admin),
 ) -> dict[str, str]:
     cfg = get_settings()
+    target_username = payload.target_username.strip().lower()
     new_hash = hash_password(payload.new_password)
     now = utc_now_iso()
     with get_db(cfg) as conn:
         cur = conn.execute(
-            "UPDATE users SET password_hash = ?, updated_at = ? WHERE username = ?",
-            (new_hash, now, payload.target_username),
+            "UPDATE users SET password_hash = ?, updated_at = ? WHERE LOWER(username) = ?",
+            (new_hash, now, target_username),
         )
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="User not found")
-    return {"status": "updated", "username": payload.target_username}
+    return {"status": "updated", "username": target_username}

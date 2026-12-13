@@ -13,10 +13,12 @@ from app.config import get_settings
 from app.database import get_db, get_job, get_setting, list_jobs, utc_now_iso
 from app.models import JobCreateRequest, JobResponse, JobRetryRequest
 from app.security import AuthenticatedUser, get_current_user
-from app.services import pipeline, storage
+from app.services import pipeline, smb_storage, storage
 from app.template_engine import (
     DEFAULT_CHURCH_NAME,
     DEFAULT_FOOTER_TEMPLATE,
+    YOUTUBE_DESCRIPTION_LIMIT,
+    YOUTUBE_TITLE_LIMIT,
     render_youtube_description,
     render_youtube_title,
 )
@@ -30,24 +32,41 @@ async def create_job(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> JobResponse:
     cfg = get_settings()
+    incoming_type = storage.get_incoming_storage_type(cfg)
     try:
         if payload.video_source == "incoming":
-            video_path = storage.resolve_incoming_path(payload.video_ref, cfg)
+            if incoming_type == "smb":
+                smb_cfg = smb_storage.get_smb_config("incoming", cfg)
+                info = await asyncio.to_thread(
+                    smb_storage.stat_incoming_file, smb_cfg, payload.video_ref
+                )
+                video_path_str = f"{smb_storage.SMB_INCOMING_PREFIX}{info['relative_path']}"
+            else:
+                video_path_str = str(storage.resolve_incoming_path(payload.video_ref, cfg))
         else:
-            video_path = storage.resolve_staging_path(payload.video_ref, cfg)
+            video_path_str = str(storage.resolve_staging_path(payload.video_ref, cfg))
 
         if payload.audio_source == "incoming":
-            audio_path = storage.resolve_incoming_path(payload.audio_ref, cfg)
+            if incoming_type == "smb":
+                smb_cfg = smb_storage.get_smb_config("incoming", cfg)
+                info = await asyncio.to_thread(
+                    smb_storage.stat_incoming_file, smb_cfg, payload.audio_ref
+                )
+                audio_path_str = f"{smb_storage.SMB_INCOMING_PREFIX}{info['relative_path']}"
+            else:
+                audio_path_str = str(storage.resolve_incoming_path(payload.audio_ref, cfg))
         else:
-            audio_path = storage.resolve_staging_path(payload.audio_ref, cfg)
+            audio_path_str = str(storage.resolve_staging_path(payload.audio_ref, cfg))
 
         thumb_path: Path | None = None
         if payload.thumbnail_ref:
             thumb_path = storage.resolve_staging_path(payload.thumbnail_ref, cfg)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    if video_path == audio_path:
+    if video_path_str == audio_path_str:
         raise HTTPException(
             status_code=400,
             detail="Video and Audio cannot point to the exact same file.",
@@ -61,6 +80,15 @@ async def create_job(
         series_name=payload.playlist_name,
         church_name=church_name,
     )
+    if title_info["exceeds_limit"]:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Rendered YouTube title exceeds {YOUTUBE_TITLE_LIMIT} characters "
+                f"({title_info['length']}). Shorten the title or series name."
+            ),
+        )
+
     rendered_title = str(title_info["text"])
     rendered_description = render_youtube_description(
         speaker=payload.speaker_name,
@@ -68,7 +96,16 @@ async def create_job(
         description=payload.description,
         scripture=payload.scripture,
         footer=footer_template,
+        speaker_title=payload.speaker_title,
     )
+    if len(rendered_description) > YOUTUBE_DESCRIPTION_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Rendered YouTube description exceeds {YOUTUBE_DESCRIPTION_LIMIT} characters "
+                f"({len(rendered_description)})."
+            ),
+        )
 
     job_id = uuid.uuid4().hex[:12]
     now = utc_now_iso()
@@ -86,7 +123,7 @@ async def create_job(
             """
             INSERT INTO jobs (
                 id, status, current_stage, progress_percent,
-                title, sermon_date, speaker_name, is_guest_speaker, scripture, description,
+                title, sermon_date, speaker_name, speaker_title, is_guest_speaker, scripture, description,
                 playlist_id, playlist_name, create_new_playlist, visibility,
                 video_source, video_path, audio_source, audio_path, thumbnail_path,
                 rendered_title, rendered_description,
@@ -94,7 +131,7 @@ async def create_job(
                 logs_json, screenshots_json, created_by, created_at, updated_at
             ) VALUES (
                 ?, 'pending', 'youtube', 0,
-                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?,
@@ -107,6 +144,7 @@ async def create_job(
                 payload.title.strip(),
                 payload.sermon_date,
                 payload.speaker_name.strip(),
+                payload.speaker_title.strip(),
                 1 if payload.is_guest_speaker else 0,
                 payload.scripture.strip(),
                 payload.description.strip(),
@@ -115,9 +153,9 @@ async def create_job(
                 1 if payload.create_new_playlist else 0,
                 payload.visibility,
                 payload.video_source,
-                str(video_path),
+                video_path_str,
                 payload.audio_source,
-                str(audio_path),
+                audio_path_str,
                 str(thumb_path) if thumb_path else None,
                 rendered_title,
                 rendered_description,

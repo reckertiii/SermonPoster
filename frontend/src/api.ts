@@ -4,11 +4,14 @@ import type {
   InspectedElement,
   PublicSettings,
   SermonJob,
+  SmbConnectionPayload,
   Speaker,
   StorageBrowseResponse,
   StorageRootsResponse,
   UploadedFile,
   User,
+  UserDetail,
+  UserRole,
   YouTubePlaylist,
   YouTubeStatus,
 } from './types'
@@ -87,26 +90,40 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  changePassword: (target_username: 'admin' | 'volunteer', new_password: string) =>
+  changePassword: (target_username: string, new_password: string) =>
     request<{ status: string; username: string }>('/api/auth/password', {
       method: 'POST',
       body: JSON.stringify({ target_username, new_password }),
     }),
+
+  getUsers: () => request<UserDetail[]>('/api/users'),
+  createUser: (username: string, password: string, role: UserRole) =>
+    request<UserDetail>('/api/users', {
+      method: 'POST',
+      body: JSON.stringify({ username, password, role }),
+    }),
+  updateUser: (id: number, payload: { role?: UserRole; password?: string }) =>
+    request<UserDetail>(`/api/users/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteUser: (id: number) =>
+    request<{ deleted: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
 
   getIncomingFiles: (kind: 'video' | 'audio' | 'all') =>
     request<IncomingFile[]>(`/api/files/incoming?kind=${kind}`),
 
   getSpeakers: (includeInactive = false) =>
     request<Speaker[]>(`/api/speakers?include_inactive=${includeInactive}`),
-  createSpeaker: (name: string) =>
+  createSpeaker: (name: string, title = '') =>
     request<Speaker>('/api/speakers', {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, title }),
     }),
-  updateSpeaker: (id: number, name: string, active: boolean) =>
+  updateSpeaker: (id: number, name: string, title: string, active: boolean) =>
     request<Speaker>(`/api/speakers/${id}`, {
       method: 'PUT',
-      body: JSON.stringify({ name, active }),
+      body: JSON.stringify({ name, title, active }),
     }),
   deleteSpeaker: (id: number) =>
     request<{ deleted: boolean }>(`/api/speakers/${id}`, { method: 'DELETE' }),
@@ -128,6 +145,23 @@ export const api = {
     request<{ created_path: string }>('/api/settings/storage/mkdir', {
       method: 'POST',
       body: JSON.stringify({ parent_path, folder_name }),
+    }),
+  testSmbStorage: (payload: SmbConnectionPayload) =>
+    request<{ ok: boolean; uri: string; message: string }>('/api/settings/storage/smb/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  browseSmbStorage: (payload: SmbConnectionPayload) =>
+    request<StorageBrowseResponse>('/api/settings/storage/smb/browse', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  createSmbFolder: (
+    payload: SmbConnectionPayload & { parent_path: string; folder_name: string },
+  ) =>
+    request<{ created_path: string; display_path: string }>('/api/settings/storage/smb/mkdir', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   getYouTubeStatus: () => request<YouTubeStatus>('/api/youtube/status'),
@@ -176,6 +210,7 @@ export const api = {
     title: string
     sermon_date: string
     speaker_name: string
+    speaker_title: string
     is_guest_speaker: boolean
     scripture: string
     description: string

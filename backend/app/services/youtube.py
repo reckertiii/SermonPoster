@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import ssl
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,6 +16,7 @@ from googleapiclient.http import MediaFileUpload
 
 from app.config import Settings, get_settings
 from app.database import get_setting, set_setting
+from app.security import SecretBox
 
 YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube",
@@ -21,6 +24,8 @@ YOUTUBE_SCOPES = [
 ]
 
 CHUNK_SIZE = 8 * 1024 * 1024  # 8 MB resumable chunks
+OAUTH_STATE_TTL_SECONDS = 30 * 60
+MAX_CHUNK_RETRIES = 8
 
 
 class YouTubeNotConfiguredError(RuntimeError):
@@ -54,6 +59,29 @@ def _default_redirect_uri(request_base_url: str = "", settings: Settings | None 
     return "http://localhost"
 
 
+def create_oauth_state(redirect_uri: str, settings: Settings | None = None) -> str:
+    """Create a short-lived signed OAuth state token bound to the redirect URI."""
+    cfg = settings or get_settings()
+    return SecretBox(cfg).sign_token(
+        {
+            "purpose": "youtube_oauth",
+            "redirect_uri": redirect_uri,
+            "exp": int(time.time()) + OAUTH_STATE_TTL_SECONDS,
+        }
+    )
+
+
+def verify_oauth_state(state: str | None, settings: Settings | None = None) -> dict[str, Any] | None:
+    """Verify a signed YouTube OAuth state token and return its payload."""
+    if not state:
+        return None
+    cfg = settings or get_settings()
+    data = SecretBox(cfg).verify_token(state)
+    if not data or data.get("purpose") != "youtube_oauth":
+        return None
+    return data
+
+
 def get_auth_url(
     redirect_uri: str | None = None,
     request_base_url: str = "",
@@ -69,10 +97,12 @@ def get_auth_url(
         scopes=YOUTUBE_SCOPES,
         redirect_uri=resolved_redirect,
     )
+    state_token = create_oauth_state(resolved_redirect, cfg)
     auth_url, _state = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
         prompt="consent",
+        state=state_token,
     )
     return auth_url, resolved_redirect
 
@@ -234,6 +264,20 @@ def create_playlist(
     }
 
 
+def _is_retryable_upload_error(exc: Exception) -> bool:
+    if isinstance(exc, HttpError):
+        status_code = int(getattr(exc.resp, "status", 0) or 0)
+        return status_code in (500, 502, 503, 504)
+    if isinstance(exc, (TimeoutError, OSError, ConnectionError, ssl.SSLError)):
+        return True
+    return type(exc).__name__ in {
+        "HttpLib2Error",
+        "ServerNotFoundError",
+        "SSLHandshakeError",
+        "SSLEOFError",
+    }
+
+
 def upload_video(
     video_path: Path,
     title: str,
@@ -243,8 +287,9 @@ def upload_video(
     thumbnail_path: Path | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
     settings: Settings | None = None,
+    on_video_uploaded: Callable[[str, str], None] | None = None,
 ) -> dict[str, str]:
-    """Resumably upload a video to YouTube, optionally set thumbnail and playlist."""
+    """Resumably upload a video to YouTube, optionally set playlist and thumbnail."""
     if not video_path.is_file():
         raise FileNotFoundError(f"Video file not found: {video_path}")
 
@@ -276,9 +321,25 @@ def upload_video(
         progress_cb(1, "Starting resumable YouTube video upload...")
 
     response = None
-    last_reported = -1
+    last_reported = 1
+    retry_attempt = 0
     while response is None:
-        status_obj, response = request.next_chunk()
+        try:
+            status_obj, response = request.next_chunk()
+            retry_attempt = 0
+        except Exception as exc:
+            if not _is_retryable_upload_error(exc) or retry_attempt >= MAX_CHUNK_RETRIES:
+                raise
+            retry_attempt += 1
+            delay = min(2 ** retry_attempt, 30)
+            if progress_cb:
+                progress_cb(
+                    last_reported,
+                    f"Transient YouTube upload error ({exc}); retrying in {delay}s ({retry_attempt}/{MAX_CHUNK_RETRIES})...",
+                )
+            time.sleep(delay)
+            continue
+
         if status_obj is not None and progress_cb:
             pct = max(1, min(95, int(status_obj.progress() * 95)))
             if pct != last_reported:
@@ -289,25 +350,12 @@ def upload_video(
     youtube_url = f"https://www.youtube.com/watch?v={video_id}"
     studio_url = f"https://studio.youtube.com/video/{video_id}/edit"
 
-    if thumbnail_path and thumbnail_path.is_file():
-        if progress_cb:
-            progress_cb(96, "Uploading custom thumbnail to YouTube...")
-        thumb_mime, _ = mimetypes.guess_type(str(thumbnail_path))
-        thumb_media = MediaFileUpload(
-            str(thumbnail_path),
-            mimetype=thumb_mime or "image/jpeg",
-            resumable=False,
-        )
-        try:
-            yt.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
-        except HttpError as exc:
-            raise RuntimeError(
-                f"Video uploaded ({youtube_url}), but YouTube thumbnail upload failed: {exc}"
-            ) from exc
+    if on_video_uploaded:
+        on_video_uploaded(video_id, youtube_url)
 
     if playlist_id:
         if progress_cb:
-            progress_cb(98, "Adding video to YouTube playlist...")
+            progress_cb(96, "Adding video to YouTube playlist...")
         yt.playlistItems().insert(
             part="snippet",
             body={
@@ -321,6 +369,23 @@ def upload_video(
             },
         ).execute()
 
+    thumbnail_warning = ""
+    if thumbnail_path and thumbnail_path.is_file():
+        if progress_cb:
+            progress_cb(98, "Uploading custom thumbnail to YouTube...")
+        thumb_mime, _ = mimetypes.guess_type(str(thumbnail_path))
+        thumb_media = MediaFileUpload(
+            str(thumbnail_path),
+            mimetype=thumb_mime or "image/jpeg",
+            resumable=False,
+        )
+        try:
+            yt.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
+        except Exception as exc:
+            thumbnail_warning = f"Thumbnail upload failed (video was still uploaded): {exc}"
+            if progress_cb:
+                progress_cb(99, thumbnail_warning)
+
     if progress_cb:
         progress_cb(100, f"YouTube upload complete: {youtube_url}")
 
@@ -328,4 +393,5 @@ def upload_video(
         "video_id": video_id,
         "url": youtube_url,
         "studio_url": studio_url,
+        "thumbnail_warning": thumbnail_warning,
     }

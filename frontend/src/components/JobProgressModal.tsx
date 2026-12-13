@@ -129,7 +129,7 @@ export function JobProgressModal({ initialJob, onClose, onJobUpdated }: JobProgr
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <StagePill label="1. YouTube" status={job.youtube_status} />
             <StagePill label="2. Nucleus" status={job.nucleus_status} />
-            <StagePill label="3. TrueNAS Archive" status={job.archive_status} />
+            <StagePill label="3. Archive" status={job.archive_status} />
           </div>
 
           {job.youtube_url && (
@@ -197,7 +197,13 @@ export function JobProgressModal({ initialJob, onClose, onJobUpdated }: JobProgr
               {job.logs.map((entry, idx) => (
                 <div
                   key={`${entry.timestamp}-${idx}`}
-                  className={entry.level === 'error' ? 'text-red-400' : 'text-stone-200'}
+                  className={
+                    entry.level === 'error'
+                      ? 'text-red-400'
+                      : entry.level === 'warning'
+                        ? 'text-amber-300'
+                        : 'text-stone-200'
+                  }
                 >
                   <span className="text-stone-500">[{entry.stage}]</span> {entry.message}
                 </div>

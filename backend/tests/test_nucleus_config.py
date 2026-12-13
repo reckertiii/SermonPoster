@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 
+from urllib.parse import parse_qs, urlparse
+
+from app.database import init_db, set_setting
 from app.services import nucleus
+from app.services import youtube as youtube_service
 
 
 def test_nucleus_login_url_defaults_and_sync(app_env):
@@ -44,3 +48,49 @@ def test_nucleus_legacy_login_url_migrated(app_env):
     loaded = nucleus.load_nucleus_selectors(settings)
     assert loaded["login_url"] == "https://app.nucleus.church/accounts/sign-in"
     assert nucleus._resolve_login_url(loaded, settings) == "https://app.nucleus.church/accounts/sign-in"
+
+
+def test_db_legacy_nucleus_url_migrated(app_env):
+    settings = app_env["settings"]
+    set_setting("nucleus_url", "https://app.nucleus.church/login", is_encrypted=False, settings=settings)
+    init_db(settings)
+
+    sel = nucleus.load_nucleus_selectors(settings)
+    assert nucleus._resolve_login_url(sel, settings) == "https://app.nucleus.church/accounts/sign-in"
+
+
+def test_youtube_oauth_callback_state_validation(app_env, monkeypatch):
+    client = app_env["client"]
+    client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin-test-pass"},
+    )
+    client.put(
+        "/api/settings",
+        json={"youtube_client_id": "test-client-id", "youtube_client_secret": "test-client-secret"},
+    )
+
+    auth_res = client.get("/api/youtube/auth-url")
+    assert auth_res.status_code == 200
+    auth_url = auth_res.json()["auth_url"]
+    state_param = parse_qs(urlparse(auth_url).query)["state"][0]
+
+    # Missing or tampered state must be rejected
+    assert client.get("/api/youtube/callback?code=fake-code").status_code == 400
+    assert (
+        client.get("/api/youtube/callback?code=fake-code&state=tampered.token").status_code
+        == 400
+    )
+
+    captured = {}
+
+    def fake_exchange(code, redirect_uri=None, request_base_url="", settings=None):
+        captured["code"] = code
+        captured["redirect_uri"] = redirect_uri
+
+    monkeypatch.setattr(youtube_service, "exchange_code_for_token", fake_exchange)
+
+    ok_res = client.get(f"/api/youtube/callback?code=good-code&state={state_param}")
+    assert ok_res.status_code == 200
+    assert captured["code"] == "good-code"
+    assert captured["redirect_uri"] == auth_res.json()["redirect_uri"]

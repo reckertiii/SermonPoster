@@ -2,37 +2,55 @@ import { useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowUp,
   CheckCircle2,
+  Copy,
+  Edit2,
   Eye,
   Folder,
   FolderPlus,
   HardDrive,
   KeyRound,
+  Network,
   Plus,
   Save,
   Search,
   Trash2,
+  UserPlus,
+  Users,
+  X,
   Youtube,
 } from 'lucide-react'
 import { api } from '../api'
 import type {
   AdminSettings,
   InspectedElement,
+  SmbConnectionPayload,
   Speaker,
   StorageBrowseResponse,
   StorageRootItem,
+  User,
+  UserDetail,
+  UserRole,
   YouTubeStatus,
 } from '../types'
 
 type TabKey = 'speakers' | 'storage' | 'youtube' | 'nucleus' | 'accounts'
 
-export function AdminSettingsPage() {
+interface AdminSettingsPageProps {
+  currentUser: User
+}
+
+export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
   const [tab, setTab] = useState<TabKey>('speakers')
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   // Speakers state
   const [speakers, setSpeakers] = useState<Speaker[]>([])
-  const [newSpeaker, setNewSpeaker] = useState('')
+  const [newSpeakerTitle, setNewSpeakerTitle] = useState('')
+  const [newSpeakerName, setNewSpeakerName] = useState('')
+  const [editingSpeakerId, setEditingSpeakerId] = useState<number | null>(null)
+  const [editSpeakerTitle, setEditSpeakerTitle] = useState('')
+  const [editSpeakerName, setEditSpeakerName] = useState('')
 
   // Settings state
   const [adminSettings, setAdminSettings] = useState<AdminSettings | null>(null)
@@ -60,27 +78,48 @@ export function AdminSettingsPage() {
     elements?: InspectedElement[]
   } | null>(null)
 
-  // Accounts state
-  const [targetUser, setTargetUser] = useState<'volunteer' | 'admin'>('volunteer')
-  const [newPassword, setNewPassword] = useState('')
+  // Users & Passwords state
+  const [users, setUsers] = useState<UserDetail[]>([])
+  const [newUsername, setNewUsername] = useState('')
+  const [newUserPassword, setNewUserPassword] = useState('')
+  const [newUserRole, setNewUserRole] = useState<UserRole>('volunteer')
+  const [resetPasswordUserId, setResetPasswordUserId] = useState<number | null>(null)
+  const [resetPasswordValue, setResetPasswordValue] = useState('')
 
-  // Storage state
+  // Local Storage state
   const [storageRoots, setStorageRoots] = useState<StorageRootItem[]>([])
+  const [incomingType, setIncomingType] = useState<'local' | 'smb'>('local')
+  const [archiveType, setArchiveType] = useState<'local' | 'smb'>('local')
   const [incomingDirInput, setIncomingDirInput] = useState('')
   const [archiveDirInput, setArchiveDirInput] = useState('')
   const [browseData, setBrowseData] = useState<StorageBrowseResponse | null>(null)
   const [newFolderName, setNewFolderName] = useState('')
   const [browsing, setBrowsing] = useState(false)
 
-  async function loadAll() {
-    const [spk, cfg, yt, sel, rootsRes] = await Promise.all([
-      api.getSpeakers(true),
-      api.getAdminSettings(),
-      api.getYouTubeStatus(),
-      api.getNucleusSelectors(),
-      api.getStorageRoots(),
-    ])
-    setSpeakers(spk)
+  // SMB Storage state
+  const [incomingSmbHost, setIncomingSmbHost] = useState('')
+  const [incomingSmbPort, setIncomingSmbPort] = useState('445')
+  const [incomingSmbShare, setIncomingSmbShare] = useState('')
+  const [incomingSmbPath, setIncomingSmbPath] = useState('')
+  const [incomingSmbUsername, setIncomingSmbUsername] = useState('')
+  const [incomingSmbPassword, setIncomingSmbPassword] = useState('')
+  const [incomingSmbDomain, setIncomingSmbDomain] = useState('')
+
+  const [archiveSmbHost, setArchiveSmbHost] = useState('')
+  const [archiveSmbPort, setArchiveSmbPort] = useState('445')
+  const [archiveSmbShare, setArchiveSmbShare] = useState('')
+  const [archiveSmbPath, setArchiveSmbPath] = useState('')
+  const [archiveSmbUsername, setArchiveSmbUsername] = useState('')
+  const [archiveSmbPassword, setArchiveSmbPassword] = useState('')
+  const [archiveSmbDomain, setArchiveSmbDomain] = useState('')
+
+  const [testingSmbTarget, setTestingSmbTarget] = useState<'incoming' | 'archive' | null>(null)
+  const [smbBrowseTarget, setSmbBrowseTarget] = useState<'incoming' | 'archive' | null>(null)
+  const [smbBrowseData, setSmbBrowseData] = useState<StorageBrowseResponse | null>(null)
+  const [smbBrowsing, setSmbBrowsing] = useState(false)
+  const [newSmbFolderName, setNewSmbFolderName] = useState('')
+
+  function applySettingsToState(cfg: AdminSettings) {
     setAdminSettings(cfg)
     setChurchName(cfg.church_name)
     setFooterTemplate(cfg.footer_template)
@@ -88,11 +127,45 @@ export function AdminSettingsPage() {
     setYtClientId(cfg.youtube_client_id)
     setNucleusUrl(cfg.nucleus_url)
     setNucleusEmail(cfg.nucleus_email)
+
+    setIncomingType(cfg.incoming_storage_type === 'smb' ? 'smb' : 'local')
+    setArchiveType(cfg.archive_storage_type === 'smb' ? 'smb' : 'local')
+    setIncomingSmbHost(cfg.incoming_smb_host)
+    setIncomingSmbPort(cfg.incoming_smb_port || '445')
+    setIncomingSmbShare(cfg.incoming_smb_share)
+    setIncomingSmbPath(cfg.incoming_smb_path)
+    setIncomingSmbUsername(cfg.incoming_smb_username)
+    setIncomingSmbDomain(cfg.incoming_smb_domain)
+
+    setArchiveSmbHost(cfg.archive_smb_host)
+    setArchiveSmbPort(cfg.archive_smb_port || '445')
+    setArchiveSmbShare(cfg.archive_smb_share)
+    setArchiveSmbPath(cfg.archive_smb_path)
+    setArchiveSmbUsername(cfg.archive_smb_username)
+    setArchiveSmbDomain(cfg.archive_smb_domain)
+  }
+
+  async function loadAll() {
+    const [spk, cfg, yt, sel, rootsRes, usersRes] = await Promise.all([
+      api.getSpeakers(true),
+      api.getAdminSettings(),
+      api.getYouTubeStatus(),
+      api.getNucleusSelectors(),
+      api.getStorageRoots(),
+      api.getUsers(),
+    ])
+    setSpeakers(spk)
+    applySettingsToState(cfg)
     setYtStatus(yt)
     setSelectorsText(JSON.stringify(sel, null, 2))
     setStorageRoots(rootsRes.roots)
-    setIncomingDirInput(rootsRes.incoming_dir || rootsRes.effective_incoming_dir)
-    setArchiveDirInput(rootsRes.archive_dir || rootsRes.effective_archive_dir)
+    setUsers(usersRes)
+    setIncomingDirInput(
+      rootsRes.incoming_dir || (cfg.incoming_storage_type === 'local' ? rootsRes.effective_incoming_dir : ''),
+    )
+    setArchiveDirInput(
+      rootsRes.archive_dir || (cfg.archive_storage_type === 'local' ? rootsRes.effective_archive_dir : ''),
+    )
     const firstValidRoot = rootsRes.roots.find((r) => r.exists)
     if (firstValidRoot) {
       try {
@@ -119,12 +192,38 @@ export function AdminSettingsPage() {
 
   async function handleAddSpeaker(e: FormEvent) {
     e.preventDefault()
-    if (!newSpeaker.trim()) return
+    if (!newSpeakerName.trim()) return
     try {
-      const created = await api.createSpeaker(newSpeaker.trim())
+      const created = await api.createSpeaker(newSpeakerName.trim(), newSpeakerTitle.trim())
       setSpeakers((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)))
-      setNewSpeaker('')
-      notify(`Added speaker '${created.name}'.`)
+      setNewSpeakerTitle('')
+      setNewSpeakerName('')
+      notify(`Added speaker '${created.display_name || created.name}'.`)
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  function startEditSpeaker(spk: Speaker) {
+    setEditingSpeakerId(spk.id)
+    setEditSpeakerTitle(spk.title || '')
+    setEditSpeakerName(spk.name)
+  }
+
+  async function handleSaveSpeakerEdit(spk: Speaker) {
+    if (!editSpeakerName.trim()) return
+    try {
+      const updated = await api.updateSpeaker(
+        spk.id,
+        editSpeakerName.trim(),
+        editSpeakerTitle.trim(),
+        spk.active,
+      )
+      setSpeakers((prev) =>
+        prev.map((s) => (s.id === updated.id ? updated : s)).sort((a, b) => a.name.localeCompare(b.name)),
+      )
+      setEditingSpeakerId(null)
+      notify(`Updated '${updated.display_name || updated.name}'.`)
     } catch (err) {
       fail(err)
     }
@@ -132,9 +231,9 @@ export function AdminSettingsPage() {
 
   async function handleToggleSpeaker(spk: Speaker) {
     try {
-      const updated = await api.updateSpeaker(spk.id, spk.name, !spk.active)
+      const updated = await api.updateSpeaker(spk.id, spk.name, spk.title, !spk.active)
       setSpeakers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
-      notify(`Updated '${updated.name}'.`)
+      notify(`Updated '${updated.display_name || updated.name}'.`)
     } catch (err) {
       fail(err)
     }
@@ -144,7 +243,7 @@ export function AdminSettingsPage() {
     try {
       await api.deleteSpeaker(spk.id)
       setSpeakers((prev) => prev.filter((s) => s.id !== spk.id))
-      notify(`Removed '${spk.name}'.`)
+      notify(`Removed '${spk.display_name || spk.name}'.`)
     } catch (err) {
       fail(err)
     }
@@ -161,7 +260,7 @@ export function AdminSettingsPage() {
       }
       if (ytClientSecret.trim()) payload.youtube_client_secret = ytClientSecret.trim()
       const updated = await api.updateAdminSettings(payload)
-      setAdminSettings(updated)
+      applySettingsToState(updated)
       setYtClientSecret('')
       setYtStatus(await api.getYouTubeStatus())
       notify('YouTube & template settings saved.')
@@ -187,7 +286,7 @@ export function AdminSettingsPage() {
       await api.exchangeYouTubeCode(manualCode.trim(), usedRedirectUri || undefined)
       setManualCode('')
       setYtStatus(await api.getYouTubeStatus())
-      setAdminSettings(await api.getAdminSettings())
+      applySettingsToState(await api.getAdminSettings())
       notify('YouTube channel connected!')
     } catch (err) {
       fail(err)
@@ -198,7 +297,7 @@ export function AdminSettingsPage() {
     try {
       await api.disconnectYouTube()
       setYtStatus(await api.getYouTubeStatus())
-      setAdminSettings(await api.getAdminSettings())
+      applySettingsToState(await api.getAdminSettings())
       notify('Disconnected YouTube channel.')
     } catch (err) {
       fail(err)
@@ -214,7 +313,7 @@ export function AdminSettingsPage() {
       }
       if (nucleusPassword) payload.nucleus_password = nucleusPassword
       const updated = await api.updateAdminSettings(payload)
-      setAdminSettings(updated)
+      applySettingsToState(updated)
       setNucleusPassword('')
 
       const parsed = JSON.parse(selectorsText) as Record<string, unknown>
@@ -255,12 +354,53 @@ export function AdminSettingsPage() {
     }
   }
 
-  async function handleChangePassword(e: FormEvent) {
+  async function handleCreateUser(e: FormEvent) {
     e.preventDefault()
+    if (!newUsername.trim() || !newUserPassword) return
     try {
-      await api.changePassword(targetUser, newPassword)
-      setNewPassword('')
-      notify(`Updated password for '${targetUser}'.`)
+      const created = await api.createUser(newUsername.trim(), newUserPassword, newUserRole)
+      setUsers((prev) =>
+        [...prev, created].sort((a, b) =>
+          a.role === b.role ? a.username.localeCompare(b.username) : a.role.localeCompare(b.role),
+        ),
+      )
+      setNewUsername('')
+      setNewUserPassword('')
+      setNewUserRole('volunteer')
+      notify(`Created user '${created.username}' (${created.role}).`)
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  async function handleChangeUserRole(u: UserDetail, nextRole: UserRole) {
+    if (nextRole === u.role) return
+    try {
+      const updated = await api.updateUser(u.id, { role: nextRole })
+      setUsers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
+      notify(`Updated role for '${updated.username}' to ${updated.role}.`)
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  async function handleResetUserPassword(u: UserDetail) {
+    if (!resetPasswordValue) return
+    try {
+      await api.updateUser(u.id, { password: resetPasswordValue })
+      setResetPasswordUserId(null)
+      setResetPasswordValue('')
+      notify(`Updated password for '${u.username}'.`)
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  async function handleDeleteUser(u: UserDetail) {
+    try {
+      await api.deleteUser(u.id)
+      setUsers((prev) => prev.filter((item) => item.id !== u.id))
+      notify(`Deleted user '${u.username}'.`)
     } catch (err) {
       fail(err)
     }
@@ -278,19 +418,146 @@ export function AdminSettingsPage() {
     }
   }
 
+  function buildSmbPayload(
+    target: 'incoming' | 'archive',
+    overridePath?: string,
+  ): SmbConnectionPayload {
+    if (target === 'incoming') {
+      return {
+        target,
+        host: incomingSmbHost.trim(),
+        port: Number(incomingSmbPort) || 445,
+        share: incomingSmbShare.trim(),
+        path: overridePath !== undefined ? overridePath : incomingSmbPath.trim(),
+        username: incomingSmbUsername.trim(),
+        password: incomingSmbPassword || undefined,
+        domain: incomingSmbDomain.trim(),
+      }
+    }
+    return {
+      target,
+      host: archiveSmbHost.trim(),
+      port: Number(archiveSmbPort) || 445,
+      share: archiveSmbShare.trim(),
+      path: overridePath !== undefined ? overridePath : archiveSmbPath.trim(),
+      username: archiveSmbUsername.trim(),
+      password: archiveSmbPassword || undefined,
+      domain: archiveSmbDomain.trim(),
+    }
+  }
+
+  async function handleTestSmb(target: 'incoming' | 'archive') {
+    setTestingSmbTarget(target)
+    setError(null)
+    try {
+      const res = await api.testSmbStorage(buildSmbPayload(target))
+      notify(res.message)
+    } catch (err) {
+      fail(err)
+    } finally {
+      setTestingSmbTarget(null)
+    }
+  }
+
+  async function openSmbPath(target: 'incoming' | 'archive', subpath: string) {
+    setSmbBrowsing(true)
+    setError(null)
+    try {
+      const res = await api.browseSmbStorage(buildSmbPayload(target, subpath))
+      setSmbBrowseTarget(target)
+      setSmbBrowseData(res)
+    } catch (err) {
+      fail(err)
+    } finally {
+      setSmbBrowsing(false)
+    }
+  }
+
+  async function handleCreateSmbSubfolder() {
+    if (!smbBrowseTarget || !smbBrowseData || !newSmbFolderName.trim()) return
+    try {
+      const payload = buildSmbPayload(smbBrowseTarget, smbBrowseData.current_path)
+      await api.createSmbFolder({
+        ...payload,
+        parent_path: smbBrowseData.current_path,
+        folder_name: newSmbFolderName.trim(),
+      })
+      setNewSmbFolderName('')
+      await openSmbPath(smbBrowseTarget, smbBrowseData.current_path)
+      notify('Created SMB folder.')
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  function applySmbSelection(target: 'incoming' | 'archive', subpath: string) {
+    if (target === 'incoming') {
+      setIncomingSmbPath(subpath)
+    } else {
+      setArchiveSmbPath(subpath)
+    }
+    notify(`Selected ${target} SMB subfolder: ${subpath || '(share root)'}. Click Save Storage Settings to apply.`)
+  }
+
+  function copyIncomingSmbToArchive() {
+    setArchiveSmbHost(incomingSmbHost)
+    setArchiveSmbPort(incomingSmbPort)
+    setArchiveSmbShare(incomingSmbShare)
+    setArchiveSmbUsername(incomingSmbUsername)
+    setArchiveSmbDomain(incomingSmbDomain)
+    if (incomingSmbPassword) {
+      setArchiveSmbPassword(incomingSmbPassword)
+    }
+    notify('Copied SMB server and credentials from Incoming.')
+  }
+
   async function handleSaveStoragePaths(e: FormEvent) {
     e.preventDefault()
     try {
-      const updated = await api.updateAdminSettings({
-        incoming_dir: incomingDirInput.trim(),
-        archive_dir: archiveDirInput.trim(),
-      })
-      setAdminSettings(updated)
+      const payload: Record<string, string> = {
+        incoming_storage_type: incomingType,
+        archive_storage_type: archiveType,
+        incoming_smb_host: incomingSmbHost.trim(),
+        incoming_smb_port: incomingSmbPort.trim() || '445',
+        incoming_smb_share: incomingSmbShare.trim(),
+        incoming_smb_path: incomingSmbPath.trim(),
+        incoming_smb_username: incomingSmbUsername.trim(),
+        incoming_smb_domain: incomingSmbDomain.trim(),
+        archive_smb_host: archiveSmbHost.trim(),
+        archive_smb_port: archiveSmbPort.trim() || '445',
+        archive_smb_share: archiveSmbShare.trim(),
+        archive_smb_path: archiveSmbPath.trim(),
+        archive_smb_username: archiveSmbUsername.trim(),
+        archive_smb_domain: archiveSmbDomain.trim(),
+      }
+      if (incomingType === 'local') {
+        payload.incoming_dir = incomingDirInput.trim()
+      }
+      if (archiveType === 'local') {
+        payload.archive_dir = archiveDirInput.trim()
+      }
+      if (incomingSmbPassword) {
+        payload.incoming_smb_password = incomingSmbPassword
+      }
+      if (archiveSmbPassword) {
+        payload.archive_smb_password = archiveSmbPassword
+      }
+
+      const updated = await api.updateAdminSettings(payload)
+      applySettingsToState(updated)
+      setIncomingSmbPassword('')
+      setArchiveSmbPassword('')
       const rootsRes = await api.getStorageRoots()
       setStorageRoots(rootsRes.roots)
-      setIncomingDirInput(rootsRes.incoming_dir || rootsRes.effective_incoming_dir)
-      setArchiveDirInput(rootsRes.archive_dir || rootsRes.effective_archive_dir)
-      notify('Storage Incoming & Archive folders saved.')
+      setIncomingDirInput(
+        rootsRes.incoming_dir ||
+          (updated.incoming_storage_type === 'local' ? rootsRes.effective_incoming_dir : ''),
+      )
+      setArchiveDirInput(
+        rootsRes.archive_dir ||
+          (updated.archive_storage_type === 'local' ? rootsRes.effective_archive_dir : ''),
+      )
+      notify('Storage settings saved.')
     } catch (err) {
       fail(err)
     }
@@ -299,13 +566,15 @@ export function AdminSettingsPage() {
   async function handleResetStorageDefaults() {
     try {
       const updated = await api.updateAdminSettings({
+        incoming_storage_type: 'local',
+        archive_storage_type: 'local',
         incoming_dir: '',
         archive_dir: '',
       })
-      setAdminSettings(updated)
+      applySettingsToState(updated)
       setIncomingDirInput(updated.effective_incoming_dir)
       setArchiveDirInput(updated.effective_archive_dir)
-      notify('Reset Incoming & Archive folders to container defaults.')
+      notify('Reset Incoming & Archive folders to local container defaults.')
     } catch (err) {
       fail(err)
     }
@@ -328,7 +597,8 @@ export function AdminSettingsPage() {
       <div>
         <h1 className="text-lg font-bold text-stone-900">Admin Settings</h1>
         <p className="text-xs text-stone-500">
-          Manage speakers, YouTube OAuth &amp; formatting template, Nucleus selectors, and passwords.
+          Manage speakers &amp; titles, local/SMB storage folders, YouTube OAuth, Nucleus selectors,
+          and users.
         </p>
       </div>
 
@@ -336,10 +606,10 @@ export function AdminSettingsPage() {
         {(
           [
             ['speakers', 'Speakers'],
-            ['storage', 'Storage Pools & Folders'],
+            ['storage', 'Storage (Local & SMB)'],
             ['youtube', 'YouTube & Template'],
             ['nucleus', 'Nucleus & Selectors'],
-            ['accounts', 'Passwords'],
+            ['accounts', 'Users & Passwords'],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -371,17 +641,30 @@ export function AdminSettingsPage() {
 
       {tab === 'speakers' && (
         <div className="rounded-xl border border-stone-200 bg-white p-5 shadow-xs space-y-4">
-          <form onSubmit={handleAddSpeaker} className="flex gap-2">
+          <div className="rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-600">
+            <strong>Title vs. Name:</strong> YouTube displays <em>Title + Name</em> (e.g.,{' '}
+            <code>Pastor Kristy Harrison</code>), while Nucleus receives the plain <em>Name</em>{' '}
+            only (<code>Kristy Harrison</code>). Leave Title blank for speakers without one.
+          </div>
+
+          <form onSubmit={handleAddSpeaker} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
             <input
               type="text"
-              value={newSpeaker}
-              onChange={(e) => setNewSpeaker(e.target.value)}
-              placeholder="Add speaker name (e.g. Pastor John Smith)"
-              className="flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+              value={newSpeakerTitle}
+              onChange={(e) => setNewSpeakerTitle(e.target.value)}
+              placeholder="Title (optional, e.g. Pastor)"
+              className="rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none sm:col-span-3"
+            />
+            <input
+              type="text"
+              value={newSpeakerName}
+              onChange={(e) => setNewSpeakerName(e.target.value)}
+              placeholder="Plain speaker name (e.g. John Smith)"
+              className="rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none sm:col-span-6"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 sm:col-span-3"
             >
               <Plus className="h-4 w-4" /> Add Speaker
             </button>
@@ -389,27 +672,80 @@ export function AdminSettingsPage() {
 
           <div className="divide-y divide-stone-200 rounded-lg border border-stone-200">
             {speakers.map((spk) => (
-              <div key={spk.id} className="flex items-center justify-between px-4 py-2.5 text-sm">
-                <span className={spk.active ? 'font-medium text-stone-900' : 'text-stone-400 line-through'}>
-                  {spk.name}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleSpeaker(spk)}
-                    className="rounded-md border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50"
-                  >
-                    {spk.active ? 'Disable' : 'Enable'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteSpeaker(spk)}
-                    className="rounded-md p-1.5 text-red-600 hover:bg-red-50"
-                    title="Delete speaker"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
+              <div key={spk.id} className="px-4 py-2.5 text-sm">
+                {editingSpeakerId === spk.id ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={editSpeakerTitle}
+                      onChange={(e) => setEditSpeakerTitle(e.target.value)}
+                      placeholder="Title (optional)"
+                      className="w-36 rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={editSpeakerName}
+                      onChange={(e) => setEditSpeakerName(e.target.value)}
+                      placeholder="Speaker name"
+                      className="min-w-44 flex-1 rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveSpeakerEdit(spk)}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                    >
+                      <Save className="h-3.5 w-3.5" /> Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingSpeakerId(null)}
+                      className="inline-flex items-center gap-1 rounded-md border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                    >
+                      <X className="h-3.5 w-3.5" /> Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span
+                        className={
+                          spk.active ? 'font-medium text-stone-900' : 'text-stone-400 line-through'
+                        }
+                      >
+                        {spk.display_name || spk.name}
+                      </span>
+                      {spk.title && (
+                        <span className="ml-2 text-xs text-stone-500">
+                          (Nucleus: <code>{spk.name}</code>)
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditSpeaker(spk)}
+                        className="inline-flex items-center gap-1 rounded-md border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleSpeaker(spk)}
+                        className="rounded-md border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                      >
+                        {spk.active ? 'Disable' : 'Enable'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteSpeaker(spk)}
+                        className="rounded-md p-1.5 text-red-600 hover:bg-red-50"
+                        title="Delete speaker"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -420,55 +756,376 @@ export function AdminSettingsPage() {
         <div className="space-y-5">
           <form
             onSubmit={handleSaveStoragePaths}
-            className="space-y-4 rounded-xl border border-stone-200 bg-white p-5 shadow-xs"
+            className="space-y-6 rounded-xl border border-stone-200 bg-white p-5 shadow-xs"
           >
             <div className="flex items-start gap-3">
               <HardDrive className="mt-0.5 h-5 w-5 text-amber-600" />
               <div>
                 <h2 className="text-sm font-bold text-stone-900">
-                  TrueNAS Storage Pools &amp; Folders
+                  Incoming &amp; Archive Storage (Local / SMB)
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Select which mounted pool folders to use for Incoming recordings and permanent
-                  Archive storage. Mount pools in TrueNAS YAML under{' '}
-                  <code className="rounded bg-stone-100 px-1 py-0.5">/storage/&lt;pool&gt;</code>{' '}
-                  (e.g. <code className="rounded bg-stone-100 px-1 py-0.5">/mnt/main:/storage/main</code>).
+                  Configure each folder independently as either a local/TrueNAS mounted path or a
+                  direct SMB network share.
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Incoming Folder Path
-                </label>
-                <input
-                  type="text"
-                  value={incomingDirInput}
-                  onChange={(e) => setIncomingDirInput(e.target.value)}
-                  placeholder="/storage/main/apps/sermon-poster/incoming"
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
-                />
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              {/* Incoming Storage Card */}
+              <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
+                    1. Incoming Folder (Upload Source)
+                  </h3>
+                  <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setIncomingType('local')}
+                      className={`rounded-md px-2.5 py-1 transition ${
+                        incomingType === 'local'
+                          ? 'bg-white text-stone-900 shadow-xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      Local / Mounted Pool
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIncomingType('smb')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                        incomingType === 'smb'
+                          ? 'bg-white text-stone-900 shadow-xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      <Network className="h-3 w-3" /> SMB Share
+                    </button>
+                  </div>
+                </div>
+
+                {incomingType === 'local' ? (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-700">
+                      Local / Mounted Incoming Path
+                    </label>
+                    <input
+                      type="text"
+                      value={incomingDirInput}
+                      onChange={(e) => setIncomingDirInput(e.target.value)}
+                      placeholder="/storage/main/apps/sermon-poster/incoming"
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          SMB Server / IP *
+                        </label>
+                        <input
+                          type="text"
+                          value={incomingSmbHost}
+                          onChange={(e) => setIncomingSmbHost(e.target.value)}
+                          placeholder="192.168.1.50 or truenas.local"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Port
+                        </label>
+                        <input
+                          type="text"
+                          value={incomingSmbPort}
+                          onChange={(e) => setIncomingSmbPort(e.target.value)}
+                          placeholder="445"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Share Name *
+                        </label>
+                        <input
+                          type="text"
+                          value={incomingSmbShare}
+                          onChange={(e) => setIncomingSmbShare(e.target.value)}
+                          placeholder="media"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Subfolder Path
+                        </label>
+                        <input
+                          type="text"
+                          value={incomingSmbPath}
+                          onChange={(e) => setIncomingSmbPath(e.target.value)}
+                          placeholder="sermons/incoming"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Username
+                        </label>
+                        <input
+                          type="text"
+                          value={incomingSmbUsername}
+                          onChange={(e) => setIncomingSmbUsername(e.target.value)}
+                          placeholder="sermonuser"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Password{' '}
+                          {adminSettings?.has_incoming_smb_password && (
+                            <span className="text-emerald-700">(saved)</span>
+                          )}
+                        </label>
+                        <input
+                          type="password"
+                          value={incomingSmbPassword}
+                          onChange={(e) => setIncomingSmbPassword(e.target.value)}
+                          placeholder={
+                            adminSettings?.has_incoming_smb_password ? 'Keep saved' : ''
+                          }
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Domain
+                        </label>
+                        <input
+                          type="text"
+                          value={incomingSmbDomain}
+                          onChange={(e) => setIncomingSmbDomain(e.target.value)}
+                          placeholder="Optional"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={testingSmbTarget === 'incoming'}
+                        onClick={() => void handleTestSmb('incoming')}
+                        className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                      >
+                        {testingSmbTarget === 'incoming' ? 'Testing...' : 'Test SMB Connection'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={smbBrowsing}
+                        onClick={() => void openSmbPath('incoming', incomingSmbPath)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                      >
+                        <Folder className="h-3.5 w-3.5 text-amber-600" /> Browse SMB Folders
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {adminSettings && (
-                  <p className="mt-1 text-[11px] text-stone-500">
+                  <p className="text-[11px] text-stone-500">
                     Active: <code>{adminSettings.effective_incoming_dir}</code>
                   </p>
                 )}
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Archive Folder Path
-                </label>
-                <input
-                  type="text"
-                  value={archiveDirInput}
-                  onChange={(e) => setArchiveDirInput(e.target.value)}
-                  placeholder="/storage/main/apps/sermon-poster/archive"
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
-                />
+              {/* Archive Storage Card */}
+              <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
+                    2. Archive Folder (Permanent Storage)
+                  </h3>
+                  <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setArchiveType('local')}
+                      className={`rounded-md px-2.5 py-1 transition ${
+                        archiveType === 'local'
+                          ? 'bg-white text-stone-900 shadow-xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      Local / Mounted Pool
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArchiveType('smb')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                        archiveType === 'smb'
+                          ? 'bg-white text-stone-900 shadow-xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      <Network className="h-3 w-3" /> SMB Share
+                    </button>
+                  </div>
+                </div>
+
+                {archiveType === 'local' ? (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-700">
+                      Local / Mounted Archive Path
+                    </label>
+                    <input
+                      type="text"
+                      value={archiveDirInput}
+                      onChange={(e) => setArchiveDirInput(e.target.value)}
+                      placeholder="/storage/main/apps/sermon-poster/archive"
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {incomingType === 'smb' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={copyIncomingSmbToArchive}
+                          className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
+                        >
+                          <Copy className="h-3 w-3" /> Copy SMB Server &amp; Credentials from
+                          Incoming
+                        </button>
+                        {adminSettings?.has_incoming_smb_password &&
+                          !adminSettings?.has_archive_smb_password &&
+                          !archiveSmbPassword && (
+                            <span className="text-[11px] text-amber-700">
+                              Re-enter password below to save for Archive.
+                            </span>
+                          )}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          SMB Server / IP *
+                        </label>
+                        <input
+                          type="text"
+                          value={archiveSmbHost}
+                          onChange={(e) => setArchiveSmbHost(e.target.value)}
+                          placeholder="192.168.1.50 or truenas.local"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Port
+                        </label>
+                        <input
+                          type="text"
+                          value={archiveSmbPort}
+                          onChange={(e) => setArchiveSmbPort(e.target.value)}
+                          placeholder="445"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Share Name *
+                        </label>
+                        <input
+                          type="text"
+                          value={archiveSmbShare}
+                          onChange={(e) => setArchiveSmbShare(e.target.value)}
+                          placeholder="media"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Subfolder Path
+                        </label>
+                        <input
+                          type="text"
+                          value={archiveSmbPath}
+                          onChange={(e) => setArchiveSmbPath(e.target.value)}
+                          placeholder="sermons/archive"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Username
+                        </label>
+                        <input
+                          type="text"
+                          value={archiveSmbUsername}
+                          onChange={(e) => setArchiveSmbUsername(e.target.value)}
+                          placeholder="sermonuser"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Password{' '}
+                          {adminSettings?.has_archive_smb_password && (
+                            <span className="text-emerald-700">(saved)</span>
+                          )}
+                        </label>
+                        <input
+                          type="password"
+                          value={archiveSmbPassword}
+                          onChange={(e) => setArchiveSmbPassword(e.target.value)}
+                          placeholder={
+                            adminSettings?.has_archive_smb_password ? 'Keep saved' : ''
+                          }
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          Domain
+                        </label>
+                        <input
+                          type="text"
+                          value={archiveSmbDomain}
+                          onChange={(e) => setArchiveSmbDomain(e.target.value)}
+                          placeholder="Optional"
+                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={testingSmbTarget === 'archive'}
+                        onClick={() => void handleTestSmb('archive')}
+                        className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                      >
+                        {testingSmbTarget === 'archive' ? 'Testing...' : 'Test SMB Connection'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={smbBrowsing}
+                        onClick={() => void openSmbPath('archive', archiveSmbPath)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                      >
+                        <Folder className="h-3.5 w-3.5 text-emerald-600" /> Browse SMB Folders
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {adminSettings && (
-                  <p className="mt-1 text-[11px] text-stone-500">
+                  <p className="text-[11px] text-stone-500">
                     Active: <code>{adminSettings.effective_archive_dir}</code>
                   </p>
                 )}
@@ -480,22 +1137,114 @@ export function AdminSettingsPage() {
                 type="submit"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
               >
-                <Save className="h-4 w-4" /> Save Storage Paths
+                <Save className="h-4 w-4" /> Save Storage Settings
               </button>
               <button
                 type="button"
                 onClick={() => void handleResetStorageDefaults()}
                 className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
               >
-                Reset to Defaults
+                Reset Local Defaults
               </button>
             </div>
           </form>
 
+          {smbBrowseTarget && smbBrowseData && (
+            <div className="space-y-3 rounded-xl border border-amber-200 bg-white p-5 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
+                  SMB Folder Browser (
+                  {smbBrowseTarget === 'incoming' ? 'Incoming Share' : 'Archive Share'})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSmbBrowseTarget(null)}
+                  className="inline-flex items-center gap-1 rounded-md border border-stone-300 px-2 py-1 text-xs text-stone-600 hover:bg-stone-100"
+                >
+                  <X className="h-3.5 w-3.5" /> Close Browser
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  {smbBrowseData.parent_path !== null && (
+                    <button
+                      type="button"
+                      disabled={smbBrowsing}
+                      onClick={() =>
+                        void openSmbPath(smbBrowseTarget, smbBrowseData.parent_path ?? '')
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" /> Up
+                    </button>
+                  )}
+                  <code className="truncate text-xs font-semibold text-stone-800">
+                    {smbBrowseData.display_path || smbBrowseData.current_path || '/'}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => applySmbSelection(smbBrowseTarget, smbBrowseData.current_path)}
+                  className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  Use This Folder for {smbBrowseTarget === 'incoming' ? 'Incoming' : 'Archive'}
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newSmbFolderName}
+                  onChange={(e) => setNewSmbFolderName(e.target.value)}
+                  placeholder="New folder name inside current SMB directory..."
+                  className="flex-1 rounded-lg border border-stone-300 px-3 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!newSmbFolderName.trim() || smbBrowsing}
+                  onClick={() => void handleCreateSmbSubfolder()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" /> Create SMB Folder
+                </button>
+              </div>
+
+              <div className="max-h-60 divide-y divide-stone-200 overflow-y-auto rounded-lg border border-stone-200">
+                {smbBrowseData.directories.length === 0 ? (
+                  <p className="p-4 text-xs text-stone-500">No subfolders in this directory.</p>
+                ) : (
+                  smbBrowseData.directories.map((dir) => (
+                    <div
+                      key={dir.path}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-stone-50"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void openSmbPath(smbBrowseTarget, dir.path)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium text-stone-800 hover:text-amber-700"
+                      >
+                        <Folder className="h-4 w-4 shrink-0 text-amber-600" />
+                        <span className="truncate">{dir.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applySmbSelection(smbBrowseTarget, dir.path)}
+                        className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                      >
+                        Select
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-5 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-bold uppercase tracking-wide text-stone-600">
-                Mounted Pools &amp; Folder Browser
+                Local Mounted Pools &amp; Folder Browser
               </h3>
               <div className="flex flex-wrap gap-1.5">
                 {storageRoots.map((root) => (
@@ -539,14 +1288,20 @@ export function AdminSettingsPage() {
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setIncomingDirInput(browseData.current_path)}
+                      onClick={() => {
+                        setIncomingType('local')
+                        setIncomingDirInput(browseData.current_path)
+                      }}
                       className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
                     >
                       Use as Incoming
                     </button>
                     <button
                       type="button"
-                      onClick={() => setArchiveDirInput(browseData.current_path)}
+                      onClick={() => {
+                        setArchiveType('local')
+                        setArchiveDirInput(browseData.current_path)
+                      }}
                       className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
                     >
                       Use as Archive
@@ -592,14 +1347,20 @@ export function AdminSettingsPage() {
                         <div className="flex shrink-0 gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setIncomingDirInput(dir.path)}
+                            onClick={() => {
+                              setIncomingType('local')
+                              setIncomingDirInput(dir.path)
+                            }}
                             className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
                           >
                             Set Incoming
                           </button>
                           <button
                             type="button"
-                            onClick={() => setArchiveDirInput(dir.path)}
+                            onClick={() => {
+                              setArchiveType('local')
+                              setArchiveDirInput(dir.path)
+                            }}
                             className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
                           >
                             Set Archive
@@ -898,41 +1659,162 @@ export function AdminSettingsPage() {
       )}
 
       {tab === 'accounts' && (
-        <form
-          onSubmit={handleChangePassword}
-          className="max-w-md space-y-4 rounded-xl border border-stone-200 bg-white p-5 shadow-xs"
-        >
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-stone-700">Account</label>
-            <select
-              value={targetUser}
-              onChange={(e) => setTargetUser(e.target.value as 'volunteer' | 'admin')}
-              className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="volunteer">volunteer</option>
-              <option value="admin">admin</option>
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-stone-700">
-              New Password (min 6 characters)
-            </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800"
+        <div className="space-y-5">
+          <form
+            onSubmit={handleCreateUser}
+            className="space-y-4 rounded-xl border border-stone-200 bg-white p-5 shadow-xs"
           >
-            <KeyRound className="h-4 w-4" /> Update Password
-          </button>
-        </form>
+            <div className="flex items-center gap-2">
+              <UserPlus className="h-4 w-4 text-amber-600" />
+              <h2 className="text-sm font-bold text-stone-900">Add User Account</h2>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+              <div className="sm:col-span-4">
+                <label className="mb-1 block text-xs font-semibold text-stone-700">Username</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  pattern="^[a-zA-Z0-9._-]+$"
+                  title="Letters, numbers, dots, underscores, or hyphens"
+                  value={newUsername}
+                  onChange={(e) => setNewUsername(e.target.value)}
+                  placeholder="e.g. john.doe"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-semibold text-stone-700">Role</label>
+                <select
+                  value={newUserRole}
+                  onChange={(e) => setNewUserRole(e.target.value as UserRole)}
+                  className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="volunteer">volunteer</option>
+                  <option value="admin">admin</option>
+                </select>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-semibold text-stone-700">
+                  Password (min 6)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newUserPassword}
+                  onChange={(e) => setNewUserPassword(e.target.value)}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex items-end sm:col-span-2">
+                <button
+                  type="submit"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  <Plus className="h-4 w-4" /> Add User
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div className="rounded-xl border border-stone-200 bg-white p-5 shadow-xs space-y-3">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-stone-700" />
+              <h2 className="text-sm font-bold text-stone-900">Existing Users</h2>
+            </div>
+
+            <div className="divide-y divide-stone-200 rounded-lg border border-stone-200">
+              {users.map((u) => {
+                const isSelf = u.id === currentUser.id
+                return (
+                  <div key={u.id} className="space-y-2 px-4 py-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-stone-900">{u.username}</span>
+                        {isSelf && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            you
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={u.role}
+                          disabled={isSelf}
+                          title={isSelf ? 'You cannot change your own role' : 'Change role'}
+                          onChange={(e) => void handleChangeUserRole(u, e.target.value as UserRole)}
+                          className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 disabled:bg-stone-100 disabled:text-stone-400"
+                        >
+                          <option value="volunteer">volunteer</option>
+                          <option value="admin">admin</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (resetPasswordUserId === u.id) {
+                              setResetPasswordUserId(null)
+                              setResetPasswordValue('')
+                            } else {
+                              setResetPasswordUserId(u.id)
+                              setResetPasswordValue('')
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" /> Reset Password
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isSelf}
+                          title={isSelf ? 'You cannot delete your own account' : 'Delete user'}
+                          onClick={() => void handleDeleteUser(u)}
+                          className="rounded-md p-1.5 text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:text-stone-300 disabled:hover:bg-transparent"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {resetPasswordUserId === u.id && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 p-2.5">
+                        <input
+                          type="password"
+                          minLength={6}
+                          value={resetPasswordValue}
+                          onChange={(e) => setResetPasswordValue(e.target.value)}
+                          placeholder="New password (min 6 characters)"
+                          className="min-w-48 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={resetPasswordValue.length < 6}
+                          onClick={() => void handleResetUserPassword(u)}
+                          className="inline-flex items-center gap-1 rounded-md bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800 disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" /> Save Password
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetPasswordUserId(null)
+                            setResetPasswordValue('')
+                          }}
+                          className="rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -34,7 +35,7 @@ DEFAULT_NUCLEUS_SELECTORS: dict[str, Any] = {
     "description_input": 'textarea[name*="description" i], textarea[placeholder*="description" i], [contenteditable="true"]',
     "scripture_input": 'input[name*="scripture" i], input[placeholder*="scripture" i], input[name*="passage" i]',
     "youtube_url_input": 'input[name*="video" i], input[name*="youtube" i], input[placeholder*="youtube" i], input[placeholder*="url" i]',
-    "audio_file_input": 'input[type="file"][accept*="audio" i], input[type="file"]',
+    "audio_file_input": 'input[type="file"][accept*="audio" i], input[type="file"]:not([accept*="image" i])',
     "thumbnail_file_input": 'input[type="file"][accept*="image" i]',
     "publish_button": 'button:has-text("Publish"), button:has-text("Save & Publish"), button[type="submit"]',
     "publish_confirm_button": 'button:has-text("Confirm"), button:has-text("Publish Now")',
@@ -108,7 +109,11 @@ async def _capture_screenshot(page: Page, screenshot_dir: Path, name: str) -> st
 
 def _resolve_login_url(selectors: dict[str, Any], cfg: Settings) -> str:
     nucleus_url = get_setting("nucleus_url", cfg).strip()
-    if nucleus_url and nucleus_url.rstrip("/") != "https://app.nucleus.church":
+    if (
+        nucleus_url
+        and nucleus_url.rstrip("/") != "https://app.nucleus.church"
+        and nucleus_url != LEGACY_LOGIN_URL
+    ):
         return nucleus_url
     sel_url = str(selectors.get("login_url") or "").strip()
     if sel_url and sel_url != LEGACY_LOGIN_URL:
@@ -355,6 +360,66 @@ async def inspect_sermon_form(
             await browser.close()
 
 
+async def _wait_for_upload_and_settle(
+    page: Page,
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+    prior_url: str | None = None,
+) -> None:
+    """Wait for visible upload/saving indicators and network activity to settle."""
+    await page.wait_for_timeout(1500)
+    deadline = time.monotonic() + max(timeout_ms, 5000) / 1000.0
+    logged_waiting = False
+
+    while time.monotonic() < deadline:
+        busy = await page.evaluate(
+            """() => {
+                const isVisible = (el) => {
+                    if (!el) return false;
+                    const style = window.getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+                        return false;
+                    }
+                    const rect = el.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0;
+                };
+                const indicators = document.querySelectorAll('[role="progressbar"], progress, [aria-busy="true"]');
+                for (const el of indicators) {
+                    if (isVisible(el)) return true;
+                }
+                const nodes = document.querySelectorAll('button[disabled], [role="status"], span, p, div');
+                for (const node of nodes) {
+                    if (node.children.length === 0 && isVisible(node)) {
+                        const text = (node.textContent || '').trim();
+                        if (/\\b(uploading|processing audio|saving)\\b/i.test(text)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }"""
+        )
+
+        if not busy:
+            if prior_url is not None and page.url == prior_url:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=5000)
+                except PlaywrightTimeoutError:
+                    pass
+                if page.url != prior_url or time.monotonic() + 2 >= deadline:
+                    return
+            try:
+                await page.wait_for_load_state("networkidle", timeout=5000)
+            except PlaywrightTimeoutError:
+                pass
+            return
+
+        if not logged_waiting:
+            log_cb("Waiting for Nucleus upload/publish to finish...")
+            logged_waiting = True
+        await page.wait_for_timeout(1000)
+
+
 async def publish_sermon(
     job: dict[str, Any],
     audio_path: Path,
@@ -462,7 +527,7 @@ async def publish_sermon(
                     f"Audio file input not found ({selectors['audio_file_input']})"
                 )
             await audio_loc.set_input_files(str(audio_path))
-            await page.wait_for_timeout(2000)
+            await _wait_for_upload_and_settle(page, upload_timeout_ms, log_cb)
 
             if thumbnail_path and thumbnail_path.is_file():
                 log_cb(f"Uploading thumbnail ({thumbnail_path.name}) to Nucleus...")
@@ -480,6 +545,7 @@ async def publish_sermon(
                 await page.wait_for_timeout(1500)
 
             log_cb("Publishing sermon on Nucleus...")
+            pre_publish_url = page.url
             publish_loc = await _find_first_locator(
                 page, str(selectors["publish_button"]), timeout_ms
             )
@@ -495,7 +561,9 @@ async def publish_sermon(
             if confirm_loc is not None:
                 await confirm_loc.click()
 
-            await page.wait_for_timeout(min(upload_timeout_ms, 8000))
+            await _wait_for_upload_and_settle(
+                page, upload_timeout_ms, log_cb, prior_url=pre_publish_url
+            )
             shots_final = await _capture_screenshot(
                 page, screenshot_dir, "nucleus_published.png"
             )

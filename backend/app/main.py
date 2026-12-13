@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
 from app.database import init_db
-from app.routers import auth, files, jobs, settings as settings_router, speakers, youtube
+from app.routers import auth, files, jobs, settings as settings_router, speakers, users, youtube
 
 
 def _resolve_static_dir(cfg: Settings) -> Path | None:
@@ -38,6 +38,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(auth.router)
+    app.include_router(users.router)
     app.include_router(files.router)
     app.include_router(speakers.router)
     app.include_router(youtube.router)

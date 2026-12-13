@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.config import Settings, get_settings
 from app.database import (
@@ -11,7 +12,7 @@ from app.database import (
     get_job,
     update_job_fields,
 )
-from app.services import nucleus, storage, youtube
+from app.services import nucleus, smb_storage, storage, youtube
 
 _subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
 _running_tasks: dict[str, asyncio.Task[None]] = {}
@@ -74,6 +75,40 @@ def _sync_screenshots(
     for png in sorted(screenshot_dir.glob("*.png")):
         job = append_job_screenshot(job_id, png.name, settings=settings)
         _broadcast(job)
+
+
+async def _materialize_media_for_stage(
+    job_id: str,
+    kind: Literal["video", "audio"],
+    stored_path: str,
+    stage: str,
+    cfg: Settings,
+) -> Path:
+    """Download an smb-incoming:// file into local staging if needed, or return local Path."""
+    if stored_path.startswith(smb_storage.SMB_INCOMING_PREFIX):
+        rel = stored_path[len(smb_storage.SMB_INCOMING_PREFIX) :]
+        ext = Path(rel).suffix or (".mp4" if kind == "video" else ".mp3")
+        local_dest = (cfg.staging_dir / f"{job_id}_{kind}{ext}").resolve()
+        if not local_dest.is_file():
+            _log_and_broadcast(
+                job_id,
+                stage,
+                f"Downloading {rel} from SMB incoming share...",
+                settings=cfg,
+            )
+            smb_cfg = smb_storage.get_smb_config("incoming", cfg)
+            await asyncio.to_thread(
+                smb_storage.download_to_staging, smb_cfg, rel, local_dest
+            )
+        return local_dest
+    return Path(stored_path)
+
+
+def _cleanup_job_staging(job: dict[str, Any], cfg: Settings) -> None:
+    storage.cleanup_staging_file(job.get("thumbnail_path"), cfg)
+    for kind in ("video", "audio"):
+        for staged in cfg.staging_dir.glob(f"{job['id']}_{kind}.*"):
+            storage.cleanup_staging_file(str(staged), cfg)
 
 
 def start_job_background(
@@ -166,9 +201,28 @@ async def run_pipeline(
                 )
 
             thumb_path = Path(job["thumbnail_path"]) if job.get("thumbnail_path") else None
+            video_path = await _materialize_media_for_stage(
+                job_id, "video", str(job["video_path"]), "youtube", cfg
+            )
+
+            def persist_yt_uploaded(vid: str, url: str) -> None:
+                loop.call_soon_threadsafe(
+                    _update_and_broadcast,
+                    job_id,
+                    {"youtube_video_id": vid, "youtube_url": url},
+                    cfg,
+                )
+
+            upload_kwargs: dict[str, Any] = {}
+            sig = inspect.signature(youtube.upload_video)
+            if "on_video_uploaded" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                upload_kwargs["on_video_uploaded"] = persist_yt_uploaded
+
             yt_result = await asyncio.to_thread(
                 youtube.upload_video,
-                Path(job["video_path"]),
+                video_path,
                 job["rendered_title"],
                 job["rendered_description"],
                 job["visibility"],
@@ -176,6 +230,7 @@ async def run_pipeline(
                 thumb_path,
                 yt_progress,
                 cfg,
+                **upload_kwargs,
             )
             job = (
                 _update_and_broadcast(
@@ -191,6 +246,11 @@ async def run_pipeline(
                 )
                 or job
             )
+            thumb_warning = str(yt_result.get("thumbnail_warning") or "").strip()
+            if thumb_warning:
+                _log_and_broadcast(
+                    job_id, "youtube", thumb_warning, level="warning", settings=cfg
+                )
             _log_and_broadcast(
                 job_id,
                 "youtube",
@@ -249,9 +309,12 @@ async def run_pipeline(
 
         try:
             thumb_path = Path(job["thumbnail_path"]) if job.get("thumbnail_path") else None
+            audio_path = await _materialize_media_for_stage(
+                job_id, "audio", str(job["audio_path"]), "nucleus", cfg
+            )
             nuc_result = await nucleus.publish_sermon(
                 job=job,
-                audio_path=Path(job["audio_path"]),
+                audio_path=audio_path,
                 thumbnail_path=thumb_path,
                 log_cb=nucleus_log,
                 screenshot_dir=screenshot_dir,
@@ -292,7 +355,7 @@ async def run_pipeline(
             )
             return
 
-    # ---------------- Stage 3: TrueNAS Archive ----------------
+    # ---------------- Stage 3: Archive ----------------
     if start_idx <= 2:
         job = get_job(job_id, cfg) or job
         _update_and_broadcast(
@@ -306,19 +369,87 @@ async def run_pipeline(
             cfg,
         )
         _log_and_broadcast(
-            job_id, "archive", "Archiving video and audio files to TrueNAS...", settings=cfg
+            job_id, "archive", "Archiving video and audio files...", settings=cfg
         )
         try:
-            archive_dir, archive_video, archive_audio = await asyncio.to_thread(
-                storage.archive_sermon_media,
-                job["sermon_date"],
-                job["title"],
-                Path(job["video_path"]),
-                Path(job["audio_path"]),
-                cfg,
+            video_raw = str(job["video_path"])
+            audio_raw = str(job["audio_path"])
+            video_smb_rel = (
+                video_raw[len(smb_storage.SMB_INCOMING_PREFIX) :]
+                if video_raw.startswith(smb_storage.SMB_INCOMING_PREFIX)
+                else None
             )
-            # Clean up temporary thumbnail staging file only after full pipeline succeeds
-            storage.cleanup_staging_file(job.get("thumbnail_path"), cfg)
+            audio_smb_rel = (
+                audio_raw[len(smb_storage.SMB_INCOMING_PREFIX) :]
+                if audio_raw.startswith(smb_storage.SMB_INCOMING_PREFIX)
+                else None
+            )
+            archive_type = storage.get_archive_storage_type(cfg)
+
+            if archive_type == "smb":
+                archive_cfg = smb_storage.get_smb_config("archive", cfg)
+                incoming_smb_cfg = (
+                    smb_storage.get_smb_config("incoming", cfg)
+                    if (video_smb_rel or audio_smb_rel)
+                    else None
+                )
+                same_share = bool(
+                    incoming_smb_cfg is not None
+                    and smb_storage.is_same_smb_share(incoming_smb_cfg, archive_cfg)
+                )
+                local_video = (
+                    None
+                    if (video_smb_rel and same_share)
+                    else await _materialize_media_for_stage(
+                        job_id, "video", video_raw, "archive", cfg
+                    )
+                )
+                local_audio = (
+                    None
+                    if (audio_smb_rel and same_share)
+                    else await _materialize_media_for_stage(
+                        job_id, "audio", audio_raw, "archive", cfg
+                    )
+                )
+                archive_dir, archive_video, archive_audio = await asyncio.to_thread(
+                    smb_storage.archive_to_smb,
+                    archive_cfg,
+                    job["sermon_date"],
+                    job["title"],
+                    local_video,
+                    local_audio,
+                    incoming_smb_cfg,
+                    video_smb_rel,
+                    audio_smb_rel,
+                )
+            else:
+                local_video = await _materialize_media_for_stage(
+                    job_id, "video", video_raw, "archive", cfg
+                )
+                local_audio = await _materialize_media_for_stage(
+                    job_id, "audio", audio_raw, "archive", cfg
+                )
+                archive_dir, archive_video, archive_audio = await asyncio.to_thread(
+                    storage.archive_sermon_media,
+                    job["sermon_date"],
+                    job["title"],
+                    local_video,
+                    local_audio,
+                    cfg,
+                )
+                if video_smb_rel or audio_smb_rel:
+                    incoming_smb_cfg = smb_storage.get_smb_config("incoming", cfg)
+                    if video_smb_rel:
+                        await asyncio.to_thread(
+                            smb_storage.remove_incoming_file, incoming_smb_cfg, video_smb_rel
+                        )
+                    if audio_smb_rel:
+                        await asyncio.to_thread(
+                            smb_storage.remove_incoming_file, incoming_smb_cfg, audio_smb_rel
+                        )
+
+            # Clean up temporary staging files only after full pipeline succeeds
+            _cleanup_job_staging(job, cfg)
 
             _update_and_broadcast(
                 job_id,

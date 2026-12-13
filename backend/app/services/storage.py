@@ -11,6 +11,7 @@ from fastapi import UploadFile
 
 from app.config import Settings, get_settings
 from app.database import get_setting
+from app.services import smb_storage
 from app.template_engine import sanitize_filename
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".m4v", ".webm", ".avi"}
@@ -48,6 +49,18 @@ def validate_storage_dir(path_str: str, settings: Settings | None = None) -> Pat
             f"Storage path '{candidate}' must be inside an allowed mount ({allowed_desc})"
         )
     return candidate
+
+
+def get_incoming_storage_type(settings: Settings | None = None) -> Literal["local", "smb"]:
+    cfg = settings or get_settings()
+    raw = get_setting("incoming_storage_type", cfg).strip().lower()
+    return "smb" if raw == "smb" else "local"
+
+
+def get_archive_storage_type(settings: Settings | None = None) -> Literal["local", "smb"]:
+    cfg = settings or get_settings()
+    raw = get_setting("archive_storage_type", cfg).strip().lower()
+    return "smb" if raw == "smb" else "local"
 
 
 def get_effective_incoming_dir(settings: Settings | None = None) -> Path:
@@ -171,6 +184,9 @@ def list_incoming_files(
 ) -> list[dict[str, object]]:
     """List video and/or audio files inside the effective incoming directory recursively."""
     cfg = settings or get_settings()
+    if get_incoming_storage_type(cfg) == "smb":
+        smb_cfg = smb_storage.get_smb_config("incoming", cfg)
+        return smb_storage.list_incoming_files(smb_cfg, kind=kind)
     root = get_effective_incoming_dir(cfg)
     if not root.exists():
         return []

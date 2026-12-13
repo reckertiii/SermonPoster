@@ -16,11 +16,13 @@ export function UploadSermonPage() {
   const [playlistsError, setPlaylistsError] = useState<string | null>(null)
   const [incomingVideo, setIncomingVideo] = useState<IncomingFile[]>([])
   const [incomingAudio, setIncomingAudio] = useState<IncomingFile[]>([])
+  const [incomingError, setIncomingError] = useState<string | null>(null)
   const [loadingIncoming, setLoadingIncoming] = useState(false)
 
   const [title, setTitle] = useState('')
   const [sermonDate, setSermonDate] = useState('')
   const [speakerChoice, setSpeakerChoice] = useState('')
+  const [guestSpeakerTitle, setGuestSpeakerTitle] = useState('')
   const [guestSpeakerName, setGuestSpeakerName] = useState('')
   const [scripture, setScripture] = useState('')
   const [description, setDescription] = useState('')
@@ -41,6 +43,7 @@ export function UploadSermonPage() {
 
   async function refreshIncoming() {
     setLoadingIncoming(true)
+    setIncomingError(null)
     try {
       const [vids, auds] = await Promise.all([
         api.getIncomingFiles('video'),
@@ -48,6 +51,8 @@ export function UploadSermonPage() {
       ])
       setIncomingVideo(vids)
       setIncomingAudio(auds)
+    } catch (err) {
+      setIncomingError(err instanceof Error ? err.message : 'Failed to load incoming files')
     } finally {
       setLoadingIncoming(false)
     }
@@ -67,7 +72,7 @@ export function UploadSermonPage() {
       setVisibility(pub.youtube_default_visibility)
       setSpeakers(spk)
       if (spk.length > 0) {
-        setSpeakerChoice(spk[0].name)
+        setSpeakerChoice(String(spk[0].id))
       } else {
         setSpeakerChoice(GUEST_OPTION)
       }
@@ -76,7 +81,19 @@ export function UploadSermonPage() {
   }, [])
 
   const isGuest = speakerChoice === GUEST_OPTION
-  const effectiveSpeaker = isGuest ? guestSpeakerName.trim() : speakerChoice
+  const selectedSpeakerObj = isGuest
+    ? null
+    : (speakers.find((s) => String(s.id) === speakerChoice) ?? null)
+  const effectiveSpeakerName = isGuest ? guestSpeakerName.trim() : (selectedSpeakerObj?.name ?? '')
+  const effectiveSpeakerTitle = isGuest
+    ? guestSpeakerTitle.trim()
+    : (selectedSpeakerObj?.title ?? '')
+  const effectiveSpeakerDisplay =
+    effectiveSpeakerTitle && effectiveSpeakerName
+      ? effectiveSpeakerName.toLowerCase().startsWith(`${effectiveSpeakerTitle.toLowerCase()} `)
+        ? effectiveSpeakerName
+        : `${effectiveSpeakerTitle} ${effectiveSpeakerName}`
+      : effectiveSpeakerName
   const selectedPlaylist = playlists.find((p) => p.id === selectedPlaylistId)
   const seriesName = selectedPlaylist?.title ?? ''
 
@@ -109,7 +126,7 @@ export function UploadSermonPage() {
       setSubmitError('Please select or upload an Audio file.')
       return
     }
-    if (!effectiveSpeaker) {
+    if (!effectiveSpeakerName) {
       setSubmitError('Please select or enter a Speaker name.')
       return
     }
@@ -119,7 +136,8 @@ export function UploadSermonPage() {
       const created = await api.createJob({
         title: title.trim(),
         sermon_date: sermonDate,
-        speaker_name: effectiveSpeaker,
+        speaker_name: effectiveSpeakerName,
+        speaker_title: effectiveSpeakerTitle,
         is_guest_speaker: isGuest,
         scripture: scripture.trim(),
         description: description.trim(),
@@ -144,6 +162,11 @@ export function UploadSermonPage() {
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <form onSubmit={handleSubmit} className="space-y-5 lg:col-span-7">
+        {incomingError && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+            <strong>Incoming folder error:</strong> {incomingError}
+          </div>
+        )}
         <FilePickerField
           label="Sermon Video"
           kind="video"
@@ -226,31 +249,51 @@ export function UploadSermonPage() {
                 className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
               >
                 {speakers.map((s) => (
-                  <option key={s.id} value={s.name}>
-                    {s.name}
+                  <option key={s.id} value={String(s.id)}>
+                    {s.display_name || s.name}
                   </option>
                 ))}
                 <option value={GUEST_OPTION}>Guest Speaker (Enter Name)...</option>
               </select>
+              {effectiveSpeakerTitle && effectiveSpeakerName && (
+                <p className="mt-1 text-[11px] text-stone-500">
+                  YouTube: &ldquo;{effectiveSpeakerDisplay}&rdquo; · Nucleus: &ldquo;
+                  {effectiveSpeakerName}&rdquo;
+                </p>
+              )}
             </div>
 
             {isGuest && (
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Guest Speaker Name <span className="text-amber-700">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={guestSpeakerName}
-                  onChange={(e) => setGuestSpeakerName(e.target.value)}
-                  placeholder="Enter full name"
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
-                />
-              </div>
+              <>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Guest Title (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={guestSpeakerTitle}
+                    onChange={(e) => setGuestSpeakerTitle(e.target.value)}
+                    placeholder="e.g. Pastor, Dr., Rev."
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Guest Speaker Name <span className="text-amber-700">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={guestSpeakerName}
+                    onChange={(e) => setGuestSpeakerName(e.target.value)}
+                    placeholder="Enter full name (for Nucleus)"
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </>
             )}
 
-            <div className={isGuest ? 'sm:col-span-2' : ''}>
+            <div>
               <label className="mb-1 block text-xs font-semibold text-stone-700">
                 Key Scripture
               </label>
@@ -358,7 +401,7 @@ export function UploadSermonPage() {
           title={title}
           seriesName={seriesName}
           churchName={settings?.church_name ?? 'Grace Christian Fellowship Cortland'}
-          speaker={effectiveSpeaker}
+          speaker={effectiveSpeakerDisplay}
           sermonDate={sermonDate}
           description={description}
           scripture={scripture}

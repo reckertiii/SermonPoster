@@ -18,7 +18,10 @@ def list_incoming(
     _user: AuthenticatedUser = Depends(get_current_user),
 ) -> list[IncomingFileItem]:
     cfg = get_settings()
-    items = storage.list_incoming_files(kind=kind, settings=cfg)
+    try:
+        items = storage.list_incoming_files(kind=kind, settings=cfg)
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return [IncomingFileItem(**item) for item in items]
 
 

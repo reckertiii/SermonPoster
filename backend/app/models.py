@@ -16,23 +16,46 @@ class UserResponse(BaseModel):
     role: Literal["admin", "volunteer"]
 
 
+class UserDetailResponse(BaseModel):
+    id: int
+    username: str
+    role: Literal["admin", "volunteer"]
+    created_at: str
+    updated_at: str
+
+
+class UserCreateRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
+    password: str = Field(min_length=6, max_length=256)
+    role: Literal["admin", "volunteer"] = "volunteer"
+
+
+class UserUpdateRequest(BaseModel):
+    role: Literal["admin", "volunteer"] | None = None
+    password: str | None = Field(default=None, min_length=6, max_length=256)
+
+
 class PasswordChangeRequest(BaseModel):
-    target_username: Literal["admin", "volunteer"]
+    target_username: str = Field(min_length=1, max_length=64)
     new_password: str = Field(min_length=6, max_length=256)
 
 
 class SpeakerCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=60)
 
 
 class SpeakerUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=60)
     active: bool = True
 
 
 class SpeakerResponse(BaseModel):
     id: int
     name: str
+    title: str = ""
+    display_name: str = ""
     active: bool
     created_at: str
 
@@ -75,6 +98,22 @@ class AdminSettingsResponse(BaseModel):
     effective_incoming_dir: str
     effective_archive_dir: str
     storage_root_dir: str
+    incoming_storage_type: str = "local"
+    incoming_smb_host: str = ""
+    incoming_smb_port: str = "445"
+    incoming_smb_share: str = ""
+    incoming_smb_path: str = ""
+    incoming_smb_username: str = ""
+    has_incoming_smb_password: bool = False
+    incoming_smb_domain: str = ""
+    archive_storage_type: str = "local"
+    archive_smb_host: str = ""
+    archive_smb_port: str = "445"
+    archive_smb_share: str = ""
+    archive_smb_path: str = ""
+    archive_smb_username: str = ""
+    has_archive_smb_password: bool = False
+    archive_smb_domain: str = ""
 
 
 class AdminSettingsUpdate(BaseModel):
@@ -88,6 +127,38 @@ class AdminSettingsUpdate(BaseModel):
     youtube_client_secret: str | None = None
     incoming_dir: str | None = None
     archive_dir: str | None = None
+    incoming_storage_type: Literal["local", "smb"] | None = None
+    incoming_smb_host: str | None = None
+    incoming_smb_port: str | None = None
+    incoming_smb_share: str | None = None
+    incoming_smb_path: str | None = None
+    incoming_smb_username: str | None = None
+    incoming_smb_password: str | None = None
+    incoming_smb_domain: str | None = None
+    archive_storage_type: Literal["local", "smb"] | None = None
+    archive_smb_host: str | None = None
+    archive_smb_port: str | None = None
+    archive_smb_share: str | None = None
+    archive_smb_path: str | None = None
+    archive_smb_username: str | None = None
+    archive_smb_password: str | None = None
+    archive_smb_domain: str | None = None
+
+
+class SmbConnectionRequest(BaseModel):
+    target: Literal["incoming", "archive"]
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(default=445, ge=1, le=65535)
+    share: str = Field(min_length=1, max_length=255)
+    path: str = ""
+    username: str = ""
+    password: str | None = None
+    domain: str = ""
+
+
+class SmbMkdirRequest(SmbConnectionRequest):
+    parent_path: str = ""
+    folder_name: str = Field(min_length=1, max_length=120)
 
 
 class StorageMkdirRequest(BaseModel):
@@ -109,6 +180,7 @@ class JobCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     sermon_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     speaker_name: str = Field(min_length=1, max_length=120)
+    speaker_title: str = Field(default="", max_length=60)
     is_guest_speaker: bool = False
     scripture: str = ""
     description: str = ""
@@ -142,6 +214,7 @@ class JobResponse(BaseModel):
     title: str
     sermon_date: str
     speaker_name: str
+    speaker_title: str = ""
     is_guest_speaker: bool
     scripture: str
     description: str

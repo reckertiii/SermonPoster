@@ -6,9 +6,16 @@ export interface User {
   role: UserRole
 }
 
+export interface UserDetail extends User {
+  created_at: string
+  updated_at: string
+}
+
 export interface Speaker {
   id: number
   name: string
+  title: string
+  display_name: string
   active: boolean
   created_at: string
 }
@@ -65,6 +72,33 @@ export interface AdminSettings {
   effective_incoming_dir: string
   effective_archive_dir: string
   storage_root_dir: string
+  incoming_storage_type: 'local' | 'smb'
+  incoming_smb_host: string
+  incoming_smb_port: string
+  incoming_smb_share: string
+  incoming_smb_path: string
+  incoming_smb_username: string
+  has_incoming_smb_password: boolean
+  incoming_smb_domain: string
+  archive_storage_type: 'local' | 'smb'
+  archive_smb_host: string
+  archive_smb_port: string
+  archive_smb_share: string
+  archive_smb_path: string
+  archive_smb_username: string
+  has_archive_smb_password: boolean
+  archive_smb_domain: string
+}
+
+export interface SmbConnectionPayload {
+  target: 'incoming' | 'archive'
+  host: string
+  port: number
+  share: string
+  path: string
+  username: string
+  password?: string
+  domain: string
 }
 
 export interface StorageRootItem {
@@ -87,10 +121,13 @@ export interface StorageRootsResponse {
   effective_incoming_dir: string
   effective_archive_dir: string
   storage_root_dir: string
+  incoming_storage_type?: 'local' | 'smb'
+  archive_storage_type?: 'local' | 'smb'
 }
 
 export interface StorageBrowseResponse {
   current_path: string
+  display_path?: string
   parent_path: string | null
   writable: boolean
   directories: StorageDirEntry[]
@@ -111,6 +148,7 @@ export interface SermonJob {
   title: string
   sermon_date: string
   speaker_name: string
+  speaker_title: string
   is_guest_speaker: boolean
   scripture: string
   description: string

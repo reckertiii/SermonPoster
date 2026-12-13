@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS speakers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     title TEXT NOT NULL,
     sermon_date TEXT NOT NULL,
     speaker_name TEXT NOT NULL,
+    speaker_title TEXT NOT NULL DEFAULT '',
     is_guest_speaker INTEGER NOT NULL DEFAULT 0,
     scripture TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
@@ -89,6 +91,22 @@ DEFAULT_SETTINGS_VALUES: dict[str, tuple[str, bool]] = {
     "youtube_token_json": ("", True),
     "incoming_dir": ("", False),
     "archive_dir": ("", False),
+    "incoming_storage_type": ("local", False),
+    "incoming_smb_host": ("", False),
+    "incoming_smb_port": ("445", False),
+    "incoming_smb_share": ("", False),
+    "incoming_smb_path": ("", False),
+    "incoming_smb_username": ("", False),
+    "incoming_smb_password": ("", True),
+    "incoming_smb_domain": ("", False),
+    "archive_storage_type": ("local", False),
+    "archive_smb_host": ("", False),
+    "archive_smb_port": ("445", False),
+    "archive_smb_share": ("", False),
+    "archive_smb_path": ("", False),
+    "archive_smb_username": ("", False),
+    "archive_smb_password": ("", True),
+    "archive_smb_domain": ("", False),
 }
 
 
@@ -121,6 +139,16 @@ def init_db(settings: Settings | None = None) -> None:
     with get_db(cfg) as conn:
         conn.executescript(SCHEMA_SQL)
 
+        speaker_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(speakers)").fetchall()
+        }
+        if "title" not in speaker_cols:
+            conn.execute("ALTER TABLE speakers ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+
+        job_cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+        if "speaker_title" not in job_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN speaker_title TEXT NOT NULL DEFAULT ''")
+
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if user_count == 0:
             conn.execute(
@@ -146,6 +174,15 @@ def init_db(settings: Settings | None = None) -> None:
                     "INSERT INTO settings (key, value, is_encrypted, updated_at) VALUES (?, ?, ?, ?)",
                     (key, val, 1 if is_enc else 0, now),
                 )
+
+        conn.execute(
+            "UPDATE settings SET value = ?, updated_at = ? WHERE key = 'nucleus_url' AND value = ?",
+            (
+                "https://app.nucleus.church/accounts/sign-in",
+                now,
+                "https://app.nucleus.church/login",
+            ),
+        )
 
         # Recover any job left in running state due to container restart
         running_rows = conn.execute(
@@ -241,6 +278,35 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
 
     incoming_override = plain("incoming_dir", "").strip()
     archive_override = plain("archive_dir", "").strip()
+    incoming_type = plain("incoming_storage_type", "local").strip() or "local"
+    archive_type = plain("archive_storage_type", "local").strip() or "local"
+
+    def format_smb_uri(prefix: str) -> str:
+        host = plain(f"{prefix}_smb_host", "").strip()
+        share = plain(f"{prefix}_smb_share", "").strip().strip("/\\")
+        sub = plain(f"{prefix}_smb_path", "").replace("\\", "/").strip("/")
+        if not host or not share:
+            return "smb://(not configured)"
+        return f"smb://{host}/{share}/{sub}" if sub else f"smb://{host}/{share}"
+
+    effective_incoming = (
+        format_smb_uri("incoming")
+        if incoming_type == "smb"
+        else (
+            str(Path(incoming_override).resolve())
+            if incoming_override
+            else str(cfg.incoming_dir.resolve())
+        )
+    )
+    effective_archive = (
+        format_smb_uri("archive")
+        if archive_type == "smb"
+        else (
+            str(Path(archive_override).resolve())
+            if archive_override
+            else str(cfg.archive_dir.resolve())
+        )
+    )
 
     return {
         "church_name": plain("church_name", DEFAULT_CHURCH_NAME),
@@ -254,17 +320,25 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
         "has_youtube_token": has_secret("youtube_token_json"),
         "incoming_dir": incoming_override,
         "archive_dir": archive_override,
-        "effective_incoming_dir": (
-            str(Path(incoming_override).resolve())
-            if incoming_override
-            else str(cfg.incoming_dir.resolve())
-        ),
-        "effective_archive_dir": (
-            str(Path(archive_override).resolve())
-            if archive_override
-            else str(cfg.archive_dir.resolve())
-        ),
+        "effective_incoming_dir": effective_incoming,
+        "effective_archive_dir": effective_archive,
         "storage_root_dir": str(cfg.storage_root_dir.resolve()),
+        "incoming_storage_type": incoming_type,
+        "incoming_smb_host": plain("incoming_smb_host", ""),
+        "incoming_smb_port": plain("incoming_smb_port", "445") or "445",
+        "incoming_smb_share": plain("incoming_smb_share", ""),
+        "incoming_smb_path": plain("incoming_smb_path", ""),
+        "incoming_smb_username": plain("incoming_smb_username", ""),
+        "has_incoming_smb_password": has_secret("incoming_smb_password"),
+        "incoming_smb_domain": plain("incoming_smb_domain", ""),
+        "archive_storage_type": archive_type,
+        "archive_smb_host": plain("archive_smb_host", ""),
+        "archive_smb_port": plain("archive_smb_port", "445") or "445",
+        "archive_smb_share": plain("archive_smb_share", ""),
+        "archive_smb_path": plain("archive_smb_path", ""),
+        "archive_smb_username": plain("archive_smb_username", ""),
+        "has_archive_smb_password": has_secret("archive_smb_password"),
+        "archive_smb_domain": plain("archive_smb_domain", ""),
     }
 
 

@@ -6,6 +6,7 @@ from app.template_engine import (
     DEFAULT_CHURCH_NAME,
     DEFAULT_FOOTER_TEMPLATE,
     format_date_youtube,
+    format_speaker_display,
     most_recent_sunday,
     render_youtube_description,
     render_youtube_title,
@@ -89,3 +90,19 @@ def test_most_recent_sunday():
 def test_sanitize_filename():
     assert sanitize_filename('God: The "Alpha" / Omega?') == "God The Alpha Omega"
     assert sanitize_filename("   ...") == "Untitled Sermon"
+
+
+def test_speaker_title_formatting():
+    assert format_speaker_display("Kristy Harrison", "Pastor") == "Pastor Kristy Harrison"
+    assert format_speaker_display("Pastor Kristy Harrison", "Pastor") == "Pastor Kristy Harrison"
+    assert format_speaker_display("Kristy Harrison", "") == "Kristy Harrison"
+
+    desc = render_youtube_description(
+        speaker="Kristy Harrison",
+        speaker_title="Pastor",
+        date_iso="2026-12-13",
+        description="Grace and peace.",
+        scripture="",
+        footer="---",
+    )
+    assert desc.startswith("Speaker: Pastor Kristy Harrison\nDate: 12/13/2026")

@@ -139,7 +139,9 @@ export default function App() {
       <main className="mx-auto max-w-6xl px-4 py-6">
         {effectiveRoute === 'upload' && <UploadSermonPage />}
         {effectiveRoute === 'history' && <HistoryPage />}
-        {effectiveRoute === 'settings' && user.role === 'admin' && <AdminSettingsPage />}
+        {effectiveRoute === 'settings' && user.role === 'admin' && (
+          <AdminSettingsPage currentUser={user} />
+        )}
       </main>
     </div>
   )

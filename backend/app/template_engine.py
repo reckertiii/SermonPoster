@@ -15,8 +15,22 @@ DEFAULT_FOOTER_TEMPLATE = """---
 Used with Permission. CCLI Church Copyright License Number: 332430 and Streaming License Number: 20133381"""
 
 YOUTUBE_TITLE_LIMIT = 100
+YOUTUBE_DESCRIPTION_LIMIT = 5000
 _UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
+
+
+def format_speaker_display(name: str, title: str = "") -> str:
+    """Format a speaker name with an optional honorific/title for YouTube display."""
+    clean_name = (name or "").strip()
+    clean_title = (title or "").strip()
+    if not clean_title:
+        return clean_name
+    if not clean_name:
+        return clean_title
+    if clean_name.lower().startswith(f"{clean_title.lower()} "):
+        return clean_name
+    return f"{clean_title} {clean_name}"
 
 
 def most_recent_sunday(today: date | None = None) -> str:
@@ -61,10 +75,12 @@ def render_youtube_description(
     description: str,
     scripture: str = "",
     footer: str = DEFAULT_FOOTER_TEMPLATE,
+    speaker_title: str = "",
 ) -> str:
     """Render the YouTube video description matching GCF Youtube Format.txt."""
     formatted_date = format_date_youtube(date_iso)
-    header_block = f"Speaker: {speaker.strip()}\nDate: {formatted_date}"
+    display_speaker = format_speaker_display(speaker, speaker_title)
+    header_block = f"Speaker: {display_speaker}\nDate: {formatted_date}"
 
     blocks: list[str] = [header_block]
 

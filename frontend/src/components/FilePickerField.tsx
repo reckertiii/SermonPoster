@@ -80,7 +80,7 @@ export function FilePickerField({
             }`}
           >
             <HardDrive className="h-3.5 w-3.5" />
-            NAS Incoming
+            Incoming Folder
           </button>
           <button
             type="button"
@@ -123,14 +123,14 @@ export function FilePickerField({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={`Search /incoming ${kind} files...`}
+              placeholder={`Search incoming ${kind} files...`}
               className="w-full rounded-lg border border-stone-300 px-3 py-1.5 text-sm focus:border-amber-500 focus:outline-none"
             />
             <button
               type="button"
               onClick={onRefreshIncoming}
               disabled={loadingIncoming}
-              title="Refresh /incoming folder"
+              title="Refresh incoming folder"
               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingIncoming ? 'animate-spin' : ''}`} />
@@ -143,7 +143,7 @@ export function FilePickerField({
                 <FolderOpen className="h-4 w-4 shrink-0" />
                 <span>
                   {incomingFiles.length === 0
-                    ? `No ${kind} files found in /incoming. Drop files on the NAS share or switch to Upload File.`
+                    ? `No ${kind} files found in incoming folder. Add files to the configured folder or switch to Upload File.`
                     : 'No matching files.'}
                 </span>
               </div>
@@ -208,7 +208,7 @@ export function FilePickerField({
             <UploadCloud className="mx-auto mb-1.5 h-6 w-6 text-stone-500" />
             <p className="text-xs font-medium text-stone-700">
               {uploading
-                ? `Uploading to TrueNAS (${uploadPct}%)...`
+                ? `Uploading to Server (${uploadPct}%)...`
                 : `Drag & drop ${kind} file here, or click to browse`}
             </p>
             {uploading && (

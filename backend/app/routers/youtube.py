@@ -41,6 +41,7 @@ def youtube_auth_url(
 def youtube_callback(
     request: Request,
     code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
     error: str | None = Query(default=None),
 ) -> HTMLResponse:
     if error:
@@ -55,9 +56,21 @@ def youtube_callback(
         raise HTTPException(status_code=400, detail="Missing authorization code")
 
     cfg = get_settings()
+    verified_state = yt_service.verify_oauth_state(state, cfg)
+    if not verified_state:
+        return HTMLResponse(
+            "<html><body style='font-family:sans-serif;padding:2rem;'>"
+            "<h2>Invalid or Expired OAuth State</h2>"
+            "<p>Please start the YouTube connection again from Admin Settings.</p>"
+            "<a href='/settings'>Return to Settings</a></body></html>",
+            status_code=400,
+        )
+
+    redirect_uri = str(verified_state.get("redirect_uri") or "").strip() or None
     try:
         yt_service.exchange_code_for_token(
             code=code,
+            redirect_uri=redirect_uri,
             request_base_url=str(request.base_url),
             settings=cfg,
         )

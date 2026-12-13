@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +13,12 @@ from app.models import (
     AdminSettingsResponse,
     AdminSettingsUpdate,
     PublicSettingsResponse,
+    SmbConnectionRequest,
+    SmbMkdirRequest,
     StorageMkdirRequest,
 )
 from app.security import AuthenticatedUser, get_current_user, require_admin
-from app.services import nucleus, storage
+from app.services import nucleus, smb_storage, storage
 from app.template_engine import DEFAULT_CHURCH_NAME, DEFAULT_FOOTER_TEMPLATE, most_recent_sunday
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -110,6 +113,61 @@ def update_admin_settings(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             set_setting("archive_dir", str(resolved_arch), is_encrypted=False, settings=cfg)
+
+    for prefix in ("incoming", "archive"):
+        stype = getattr(payload, f"{prefix}_storage_type", None)
+        if stype is not None:
+            set_setting(f"{prefix}_storage_type", stype, is_encrypted=False, settings=cfg)
+
+        host = getattr(payload, f"{prefix}_smb_host", None)
+        if host is not None:
+            set_setting(f"{prefix}_smb_host", host.strip(), is_encrypted=False, settings=cfg)
+
+        port_raw = getattr(payload, f"{prefix}_smb_port", None)
+        if port_raw is not None:
+            clean_port = port_raw.strip() or "445"
+            try:
+                port_num = int(clean_port)
+                if not 1 <= port_num <= 65535:
+                    raise ValueError
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid {prefix} SMB port '{port_raw}'. Must be 1-65535.",
+                ) from exc
+            set_setting(f"{prefix}_smb_port", str(port_num), is_encrypted=False, settings=cfg)
+
+        share = getattr(payload, f"{prefix}_smb_share", None)
+        if share is not None:
+            set_setting(
+                f"{prefix}_smb_share",
+                share.strip().strip("/\\"),
+                is_encrypted=False,
+                settings=cfg,
+            )
+
+        smb_path = getattr(payload, f"{prefix}_smb_path", None)
+        if smb_path is not None:
+            try:
+                norm_path = smb_storage.normalize_smb_subpath(smb_path)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            set_setting(f"{prefix}_smb_path", norm_path, is_encrypted=False, settings=cfg)
+
+        smb_user = getattr(payload, f"{prefix}_smb_username", None)
+        if smb_user is not None:
+            set_setting(
+                f"{prefix}_smb_username", smb_user.strip(), is_encrypted=False, settings=cfg
+            )
+
+        smb_pass = getattr(payload, f"{prefix}_smb_password", None)
+        if smb_pass is not None and smb_pass != "":
+            set_setting(f"{prefix}_smb_password", smb_pass, is_encrypted=True, settings=cfg)
+
+        smb_dom = getattr(payload, f"{prefix}_smb_domain", None)
+        if smb_dom is not None:
+            set_setting(f"{prefix}_smb_domain", smb_dom.strip(), is_encrypted=False, settings=cfg)
+
     return AdminSettingsResponse(**get_all_settings_masked(cfg))
 
 
@@ -126,7 +184,64 @@ def get_storage_roots(
         "effective_incoming_dir": masked["effective_incoming_dir"],
         "effective_archive_dir": masked["effective_archive_dir"],
         "storage_root_dir": masked["storage_root_dir"],
+        "incoming_storage_type": masked["incoming_storage_type"],
+        "archive_storage_type": masked["archive_storage_type"],
     }
+
+
+@router.post("/storage/smb/test")
+async def test_smb_storage(
+    payload: SmbConnectionRequest,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    cfg = get_settings()
+    try:
+        smb_cfg = smb_storage.resolve_smb_config_from_request(payload, cfg)
+        return await asyncio.to_thread(smb_storage.test_connection, smb_cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/storage/smb/browse")
+async def browse_smb_storage(
+    payload: SmbConnectionRequest,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    cfg = get_settings()
+    try:
+        smb_cfg = smb_storage.resolve_smb_config_from_request(payload, cfg)
+        return await asyncio.to_thread(smb_storage.browse_dir, smb_cfg, smb_cfg.subpath)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/storage/smb/mkdir", status_code=201)
+async def create_smb_folder(
+    payload: SmbMkdirRequest,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, str]:
+    cfg = get_settings()
+    try:
+        smb_cfg = smb_storage.resolve_smb_config_from_request(payload, cfg)
+        created_subpath = await asyncio.to_thread(
+            smb_storage.create_subdir, smb_cfg, payload.parent_path, payload.folder_name
+        )
+        return {
+            "created_path": created_subpath,
+            "display_path": smb_storage.format_smb_share_path(smb_cfg, created_subpath),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/storage/browse")

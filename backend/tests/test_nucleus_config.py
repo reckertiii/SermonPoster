@@ -494,3 +494,321 @@ async def test_nucleus_finish_remaining_setup_steps_advances_to_editor():
         fake_page, dict(nucleus.DEFAULT_NUCLEUS_SELECTORS), 5000, logs.append
     )
     assert len(clicked) == 2
+
+
+async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_combobox():
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    version_options = [
+        "NIRV: New International Reader's Version",
+        "NIV: New International Version",
+        "NIVUK: New International Version - UK",
+        "ESV: English Standard Version",
+    ]
+    book_options = ["James", "John", "1 John"]
+
+    class ScriptureState:
+        def __init__(self):
+            self.rows: list[dict[str, str]] = []
+            self.add_clicks = 0
+            self.open_field: tuple[int, str] | None = None
+            self.focused_history: list[tuple[int, str]] = []
+            self.active_field: tuple[int, str] | None = None
+            self.typed_filter = ""
+            self.pressed_keys: list[tuple[str, str]] = []
+            self.scroll_calls = 0
+
+    class FakeScriptureElement:
+        def __init__(self, state: ScriptureState, kind: str, payload=None):
+            self.state = state
+            self.kind = kind
+            self.payload = payload
+
+        @property
+        def first(self):
+            return FakeScriptureElement(self.state, self.kind, self._resolve_index(0))
+
+        @property
+        def last(self):
+            return FakeScriptureElement(self.state, self.kind, self._resolve_index(-1))
+
+        def _resolve_index(self, pos: int):
+            if self.kind == "card_chain":
+                has_scripture, has_add = self.payload
+                return (has_scripture, has_add, pos)
+            if self.kind == "num_inputs_group":
+                items = [
+                    (idx, col)
+                    for idx in range(len(self.state.rows))
+                    for col in ("chapter", "verse")
+                ]
+                return items[pos] if items else None
+            if self.kind == "trigger_query":
+                field = self.payload
+                key = f"{field}_label"
+                # Prefer unfilled rows or return matching row
+                matches = [
+                    idx
+                    for idx, row in enumerate(self.state.rows)
+                    if (
+                        "Choose version"
+                        if field == "version"
+                        else "Choose book"
+                    )
+                    in row[key]
+                ]
+                if not matches:
+                    matches = list(range(len(self.state.rows)))
+                return (field, matches[pos]) if matches else None
+            if self.kind == "option_list":
+                vals = self.payload or []
+                return vals[pos] if vals else None
+            return self.payload
+
+        def nth(self, index: int):
+            if self.kind == "num_inputs_group":
+                items = [
+                    (idx, col)
+                    for idx in range(len(self.state.rows))
+                    for col in ("chapter", "verse")
+                ]
+                return FakeScriptureElement(self.state, "num_input", items[index])
+            return self
+
+        def filter(self, has=None, has_text=None, **_kwargs):
+            if self.kind == "card_chain":
+                has_scripture, has_add = self.payload
+                if isinstance(has, FakeScriptureElement):
+                    if has.kind == "marker_scripture":
+                        has_scripture = True
+                    elif has.kind == "marker_add_another":
+                        has_add = True
+                return FakeScriptureElement(self.state, "card_chain", (has_scripture, has_add))
+            if self.kind == "option_list":
+                opts = list(self.payload or [])
+                if isinstance(has_text, str):
+                    opts = [o for o in opts if has_text.lower() in o.lower()]
+                elif hasattr(has_text, "search"):
+                    opts = [o for o in opts if has_text.search(o)]
+                return FakeScriptureElement(self.state, "option_list", opts)
+            return self
+
+        def locator(self, selector: str):
+            sel = selector.lower()
+            if self.kind == "card_chain":
+                has_scripture, has_add, pos = self.payload
+                # Bug regression guard: inner header <div> has "Scripture" WITHOUT "Add Another"
+                if has_scripture and not has_add and pos == -1:
+                    return FakeScriptureElement(self.state, "header_only", selector)
+                if "add another" in sel:
+                    return FakeScriptureElement(self.state, "add_another_btn")
+                if "choose version" in sel:
+                    return FakeScriptureElement(self.state, "trigger_query", "version")
+                if "choose book" in sel:
+                    return FakeScriptureElement(self.state, "trigger_query", "book")
+                if 'aria-expanded="true"' in sel:
+                    return FakeScriptureElement(self.state, "open_combobox")
+                if 'role="combobox"' in sel and 'not([role="combobox"])' not in sel:
+                    return FakeScriptureElement(self.state, "any_combobox")
+                if 'not([role="combobox"])' in sel:
+                    return FakeScriptureElement(self.state, "num_inputs_group")
+            return self.page_locator_fallback(selector)
+
+        def page_locator_fallback(self, selector: str):
+            sel = selector.lower()
+            if 'placeholder*="search"' in sel or 'type="search"' in sel:
+                return FakeScriptureElement(self.state, "missing")
+            if 'aria-expanded="true"' in sel:
+                return FakeScriptureElement(self.state, "open_combobox")
+            if 'role="option"' in sel or "option" in sel:
+                opts = self._current_filtered_options()
+                return FakeScriptureElement(self.state, "option_list", opts)
+            if selector in ("div, li, button",):
+                opts = self._current_filtered_options()
+                return FakeScriptureElement(self.state, "option_list", opts)
+            return FakeScriptureElement(self.state, "missing")
+
+        def get_by_text(self, text, exact=False):
+            s = str(text)
+            if "Add Another" in s:
+                return FakeScriptureElement(self.state, "add_another_btn")
+            if "Choose version" in s:
+                return FakeScriptureElement(self.state, "trigger_query", "version")
+            if "Choose book" in s:
+                return FakeScriptureElement(self.state, "trigger_query", "book")
+            opts = self._current_filtered_options()
+            matched = [o for o in opts if (o == s if exact else s.lower() in o.lower())]
+            return FakeScriptureElement(self.state, "option_list", matched)
+
+        def _current_filtered_options(self) -> list[str]:
+            if not self.state.open_field:
+                return []
+            _, field = self.state.open_field
+            pool = version_options if field == "version" else book_options
+            q = self.state.typed_filter.lower().strip()
+            return [o for o in pool if not q or q in o.lower()]
+
+        async def scroll_into_view_if_needed(self):
+            self.state.scroll_calls += 1
+
+        async def count(self) -> int:
+            if self.kind == "num_inputs_group":
+                return len(self.state.rows) * 2
+            return 0
+
+        async def wait_for(self, state="visible", timeout=0):
+            if self.kind in ("missing", "header_only"):
+                raise PlaywrightTimeoutError("element not present")
+            if self.kind == "card_chain":
+                has_scripture, has_add, _ = self.payload
+                if has_scripture and has_add:
+                    return None
+                raise PlaywrightTimeoutError("card missing")
+            if self.kind == "open_combobox":
+                if self.state.open_field is not None:
+                    return None
+                raise PlaywrightTimeoutError("no expanded combobox")
+            if self.kind == "any_combobox":
+                raise AssertionError(
+                    "_select_dropdown_option must not focus unexpanded [role=combobox]"
+                )
+            if self.kind == "trigger_query":
+                if not isinstance(self.payload, tuple):
+                    raise PlaywrightTimeoutError("no matching trigger")
+                return None
+            if self.kind == "option_list":
+                if not self.payload:
+                    raise PlaywrightTimeoutError("no matching option")
+                return None
+            return None
+
+        async def click(self, timeout=0, force=False):
+            if self.kind == "add_another_btn":
+                self.state.add_clicks += 1
+                self.state.rows.append(
+                    {
+                        "version_label": "Choose version...",
+                        "book_label": "Choose book...",
+                        "version": "",
+                        "book": "",
+                        "chapter": "",
+                        "verse": "",
+                    }
+                )
+                return None
+            if self.kind == "trigger_query":
+                field, row_idx = self.payload
+                self.state.open_field = (row_idx, field)
+                self.state.active_field = (row_idx, field)
+                self.state.typed_filter = ""
+                return None
+            if self.kind == "option_list":
+                chosen = self.payload
+                assert self.state.open_field is not None
+                row_idx, field = self.state.open_field
+                self.state.rows[row_idx][field] = chosen
+                self.state.rows[row_idx][f"{field}_label"] = chosen
+                self.state.open_field = None
+                return None
+            if self.kind == "num_input":
+                self.state.active_field = self.payload
+                return None
+            raise PlaywrightTimeoutError(f"cannot click {self.kind}")
+
+        async def focus(self):
+            if self.kind == "any_combobox":
+                raise AssertionError("Must not steal focus to unexpanded BOOK combobox!")
+            if self.kind == "open_combobox":
+                assert self.state.open_field is not None
+                self.state.active_field = self.state.open_field
+                self.state.focused_history.append(self.state.open_field)
+
+        async def fill(self, value: str, force=False):
+            if self.kind == "open_combobox":
+                self.state.typed_filter = value
+                return None
+            if self.kind == "num_input":
+                row_idx, col = self.payload
+                self.state.rows[row_idx][col] = value
+                return None
+
+        async def get_attribute(self, name: str) -> str:
+            if name == "type" and self.kind == "num_input":
+                return "number"
+            return ""
+
+        async def press(self, key: str):
+            if self.kind == "num_input":
+                row_idx, col = self.payload
+                self.state.pressed_keys.append((f"{row_idx}:{col}", key))
+
+    class FakeKeyboard:
+        def __init__(self, state: ScriptureState):
+            self.state = state
+
+        async def type(self, text: str, delay=0):
+            assert self.state.open_field is not None
+            assert self.state.active_field == self.state.open_field
+            self.state.typed_filter += text
+
+    class FakeScripturePage:
+        def __init__(self):
+            self.state = ScriptureState()
+            self.keyboard = FakeKeyboard(self.state)
+
+        async def wait_for_timeout(self, ms):
+            return None
+
+        def get_by_text(self, text, exact=False):
+            s = str(text)
+            if s == "Scripture":
+                return FakeScriptureElement(self.state, "marker_scripture")
+            if "Add Another" in s:
+                return FakeScriptureElement(self.state, "marker_add_another")
+            opts = FakeScriptureElement(self.state, "option_list")._current_filtered_options()
+            matched = [o for o in opts if (o == s if exact else s.lower() in o.lower())]
+            return FakeScriptureElement(self.state, "option_list", matched)
+
+        def locator(self, selector: str):
+            if selector == "section, div":
+                return FakeScriptureElement(self.state, "card_chain", (False, False))
+            return FakeScriptureElement(self.state, "page").page_locator_fallback(selector)
+
+    fake_page = FakeScripturePage()
+    logs: list[str] = []
+    await nucleus._fill_scripture_rows(
+        fake_page,
+        [
+            {"version": "NIV", "book": "James", "chapter": "5", "verse": "7-10"},
+            {"version": "ESV", "book": "John", "chapter": "3", "verse": "16"},
+        ],
+        logs.append,
+    )
+
+    assert fake_page.state.add_clicks == 2
+    assert fake_page.state.focused_history == [
+        (0, "version"),
+        (0, "book"),
+        (1, "version"),
+        (1, "book"),
+    ]
+    assert len(fake_page.state.rows) == 2
+    assert fake_page.state.rows[0] == {
+        "version_label": "NIV: New International Version",
+        "book_label": "James",
+        "version": "NIV: New International Version",
+        "book": "James",
+        "chapter": "5",
+        "verse": "7",
+    }
+    assert fake_page.state.rows[1] == {
+        "version_label": "ESV: English Standard Version",
+        "book_label": "John",
+        "version": "ESV: English Standard Version",
+        "book": "John",
+        "chapter": "3",
+        "verse": "16",
+    }
+    assert ("0:chapter", "Tab") in fake_page.state.pressed_keys
+    assert ("1:verse", "Tab") in fake_page.state.pressed_keys
+    assert not any("Could not" in msg or "skipping" in msg for msg in logs)

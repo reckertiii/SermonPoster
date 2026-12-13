@@ -479,6 +479,10 @@ async def _click_if_visible(
 ) -> bool:
     try:
         await loc.wait_for(state="visible", timeout=timeout_ms)
+        try:
+            await loc.scroll_into_view_if_needed()
+        except Exception:
+            pass
         await loc.click(timeout=max(timeout_ms, 2500), force=force)
         return True
     except PlaywrightTimeoutError:
@@ -558,7 +562,7 @@ async def _select_dropdown_option(
     """Open a custom or react-select dropdown inside container and select desired_value."""
     trigger = container.locator(
         f'button:has-text("{placeholder_or_label}"), [role="combobox"]:has-text("{placeholder_or_label}"), :text("{placeholder_or_label}")'
-    ).first
+    ).last
     if not await _click_if_visible(trigger, timeout_ms=3000, force=True):
         return False
     await page.wait_for_timeout(350)
@@ -570,18 +574,24 @@ async def _select_dropdown_option(
         await search_input.fill(desired_value)
         await page.wait_for_timeout(300)
     else:
-        combo = container.locator(
-            'input[role="combobox"]:visible, input[aria-expanded="true"]:visible'
-        ).last
-        try:
-            await combo.wait_for(state="visible", timeout=500)
-            await combo.focus()
-        except PlaywrightTimeoutError:
-            pass
+        for open_combo in (
+            container.locator('input[aria-expanded="true"]').first,
+            page.locator('input[aria-expanded="true"]').first,
+        ):
+            try:
+                await open_combo.wait_for(state="visible", timeout=400)
+                await open_combo.focus()
+                try:
+                    await open_combo.fill("", force=True)
+                except Exception:
+                    pass
+                break
+            except PlaywrightTimeoutError:
+                continue
         await page.keyboard.type(desired_value, delay=15)
         await page.wait_for_timeout(350)
 
-    opt_sel = '[role="option"], [id*="-option-"]'
+    opt_sel = '[role="option"], [id*="-option-"], [role="listbox"] > *, [class*="option" i]'
     if match_prefix_colon:
         pattern = re.compile(rf"^\s*{re.escape(desired_value)}\s*:", re.I)
         opt = page.locator(opt_sel).filter(has_text=pattern).first
@@ -919,12 +929,21 @@ async def _set_podcast_toggle(
     podcast_card = (
         page.locator("section, div")
         .filter(has_text=re.compile(r"Include in Podcast", re.I))
+        .filter(has=page.locator('input[type="checkbox"], [role="switch"]'))
         .last
     )
     try:
-        await podcast_card.wait_for(state="visible", timeout=4000)
+        await podcast_card.wait_for(state="visible", timeout=3000)
     except PlaywrightTimeoutError:
-        return
+        podcast_card = (
+            page.locator("section, div")
+            .filter(has_text=re.compile(r"Include in Podcast", re.I))
+            .last
+        )
+        try:
+            await podcast_card.wait_for(state="visible", timeout=2000)
+        except PlaywrightTimeoutError:
+            return
 
     toggle = podcast_card.locator('input[type="checkbox"], [role="switch"]').first
     try:
@@ -950,55 +969,104 @@ async def _set_podcast_toggle(
 async def _fill_scripture_rows(
     page: Page, scriptures: list[dict[str, Any]], log_cb: Callable[[str], None]
 ) -> None:
-    if not scriptures:
+    valid_scriptures = [
+        ref
+        for ref in scriptures
+        if str(ref.get("book") or "").strip() and str(ref.get("chapter") or "").strip()
+    ]
+    if not valid_scriptures:
         return
+
     scripture_card = (
         page.locator("section, div")
         .filter(has=page.get_by_text("Scripture", exact=True))
+        .filter(has=page.get_by_text("Add Another", exact=False))
         .last
     )
     try:
-        await scripture_card.wait_for(state="visible", timeout=4000)
+        await scripture_card.wait_for(state="visible", timeout=5000)
     except PlaywrightTimeoutError:
+        log_cb("Nucleus Scripture section not found; skipping scriptures.")
         return
 
-    for idx, ref in enumerate(scriptures, start=1):
+    try:
+        await scripture_card.scroll_into_view_if_needed()
+    except Exception:
+        pass
+
+    num_inputs = scripture_card.locator(
+        'input:not([role="combobox"]):not([type="hidden"]) >> visible=true'
+    )
+
+    for idx, ref in enumerate(valid_scriptures, start=1):
         version = str(ref.get("version") or "NIV").strip()
         book = str(ref.get("book") or "").strip()
         chapter = str(ref.get("chapter") or "").strip()
         verse = str(ref.get("verse") or "").strip()
-        if not book or not chapter:
-            continue
 
         log_cb(
             f"Adding Scripture #{idx}: {version} {book} {chapter}"
             + (f":{verse}" if verse else "")
         )
-        add_btn = scripture_card.locator('button:has-text("+ Add Another"), button:has-text("Add Another")').first
-        if not await _click_if_visible(add_btn, timeout_ms=3000):
-            break
-        await page.wait_for_timeout(450)
+        existing_inputs = await num_inputs.count()
+        if existing_inputs < idx * 2:
+            add_btn = scripture_card.locator(
+                'button:has-text("+ Add Another"), [role="button"]:has-text("+ Add Another"), '
+                'button:has-text("Add Another"), [role="button"]:has-text("Add Another")'
+            ).last
+            clicked_add = await _click_if_visible(add_btn, timeout_ms=3000, force=True)
+            if not clicked_add:
+                clicked_add = await _click_if_visible(
+                    scripture_card.get_by_text("Add Another", exact=False).last,
+                    timeout_ms=2500,
+                    force=True,
+                )
+            if not clicked_add:
+                log_cb("Could not click '+ Add Another' in Nucleus Scripture section.")
+                break
+            try:
+                await (
+                    scripture_card.get_by_text("Choose version", exact=False)
+                    .last.wait_for(state="visible", timeout=3000)
+                )
+            except PlaywrightTimeoutError:
+                pass
+            await page.wait_for_timeout(400)
 
-        await _select_dropdown_option(
+        ver_ok = await _select_dropdown_option(
             page, scripture_card, "Choose version", version, match_prefix_colon=True
         )
-        await _select_dropdown_option(
+        if not ver_ok:
+            log_cb(f"Could not select Scripture #{idx} version '{version}'.")
+        await page.wait_for_timeout(350)
+
+        book_ok = await _select_dropdown_option(
             page, scripture_card, "Choose book", book, match_prefix_colon=False
         )
+        if not book_ok:
+            log_cb(f"Could not select Scripture #{idx} book '{book}'.")
+        await page.wait_for_timeout(250)
 
         # Chapter & Verse inputs in the newly added last row
-        num_inputs = scripture_card.locator('input:not([role="combobox"]):visible')
         count = await num_inputs.count()
         if count >= 2:
             chap_loc = num_inputs.nth(count - 2)
             verse_loc = num_inputs.nth(count - 1)
             chap_type = await chap_loc.get_attribute("type") or "text"
-            await chap_loc.fill(_normalize_verse_for_input(chapter, chap_type))
+            norm_chap = _normalize_verse_for_input(chapter, chap_type)
+            if norm_chap:
+                await chap_loc.click(force=True)
+                await chap_loc.fill(norm_chap)
+                await chap_loc.press("Tab")
             if verse:
                 verse_type = await verse_loc.get_attribute("type") or "text"
                 norm_verse = _normalize_verse_for_input(verse, verse_type)
                 if norm_verse:
+                    await verse_loc.click(force=True)
                     await verse_loc.fill(norm_verse)
+                    await verse_loc.press("Tab")
+
+    await page.wait_for_timeout(700)
 
 
 async def _fill_topics(
@@ -1009,6 +1077,7 @@ async def _fill_topics(
     topics_card = (
         page.locator("section, div")
         .filter(has=page.get_by_text("Topics", exact=True))
+        .filter(has=page.locator('input, [role="combobox"], [class*="control" i]'))
         .last
     )
     try:
@@ -1016,7 +1085,15 @@ async def _fill_topics(
     except PlaywrightTimeoutError:
         return
 
-    await _click_if_visible(topics_card, timeout_ms=2000, force=True)
+    try:
+        await topics_card.scroll_into_view_if_needed()
+    except Exception:
+        pass
+    await _click_if_visible(
+        topics_card.locator('[class*="control" i], [role="combobox"], input').first,
+        timeout_ms=2000,
+        force=True,
+    )
     await page.wait_for_timeout(300)
     input_loc = await _find_first_locator(
         topics_card, 'input[type="text"], input[role="combobox"], input', timeout_ms=2000

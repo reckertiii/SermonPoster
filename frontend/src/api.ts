@@ -1,5 +1,6 @@
 import type {
   AdminSettings,
+  AiVisionProvider,
   IncomingFile,
   InspectedElement,
   NucleusPrivacy,
@@ -209,6 +210,23 @@ export const api = {
       elements: InspectedElement[]
       message: string
     }>('/api/settings/nucleus/inspect', { method: 'POST' }),
+  testAiVision: (payload: {
+    provider: AiVisionProvider
+    base_url: string
+    model: string
+    api_key?: string
+  }) =>
+    request<{
+      ok: boolean
+      provider: AiVisionProvider
+      model: string
+      model_installed: boolean
+      available_models: string[]
+      message: string
+    }>('/api/settings/ai-vision/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   createJob: (payload: {
     title: string

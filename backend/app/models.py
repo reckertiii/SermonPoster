@@ -113,6 +113,11 @@ class AdminSettingsResponse(BaseModel):
     nucleus_default_bible_version: str = "NIV"
     nucleus_default_playlist_position: Literal["Add to Bottom", "Add to Top"] = "Add to Bottom"
     nucleus_include_in_podcast_default: bool = True
+    ai_vision_enabled: bool = False
+    ai_vision_provider: Literal["ollama", "openai_compat"] = "ollama"
+    ai_vision_base_url: str = ""
+    ai_vision_model: str = "qwen2.5vl:7b"
+    has_ai_vision_api_key: bool = False
     youtube_client_id: str
     has_youtube_client_secret: bool
     has_youtube_token: bool
@@ -160,6 +165,11 @@ class AdminSettingsUpdate(BaseModel):
     nucleus_default_bible_version: str | None = None
     nucleus_default_playlist_position: Literal["Add to Bottom", "Add to Top"] | None = None
     nucleus_include_in_podcast_default: bool | None = None
+    ai_vision_enabled: bool | None = None
+    ai_vision_provider: Literal["ollama", "openai_compat"] | None = None
+    ai_vision_base_url: str | None = None
+    ai_vision_model: str | None = None
+    ai_vision_api_key: str | None = None
     youtube_client_id: str | None = None
     youtube_client_secret: str | None = None
     incoming_dir: str | None = None
@@ -207,6 +217,13 @@ class SmbMkdirRequest(SmbConnectionRequest):
 class StorageMkdirRequest(BaseModel):
     parent_path: str = Field(min_length=1)
     folder_name: str = Field(min_length=1, max_length=120)
+
+
+class AiVisionTestRequest(BaseModel):
+    provider: Literal["ollama", "openai_compat"] = "ollama"
+    base_url: str = Field(min_length=1, max_length=500)
+    model: str = Field(min_length=1, max_length=150)
+    api_key: str | None = None
 
 
 class YouTubePlaylistCreate(BaseModel):

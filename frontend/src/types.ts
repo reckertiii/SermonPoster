@@ -1,6 +1,7 @@
 export type UserRole = 'admin' | 'volunteer'
 export type NucleusPrivacy = 'public' | 'hidden' | 'private'
 export type PlaylistPosition = 'Add to Bottom' | 'Add to Top'
+export type AiVisionProvider = 'ollama' | 'openai_compat'
 
 export interface SpeakerInput {
   name: string
@@ -89,6 +90,11 @@ export interface AdminSettings {
   nucleus_default_bible_version: string
   nucleus_default_playlist_position: PlaylistPosition
   nucleus_include_in_podcast_default: boolean
+  ai_vision_enabled: boolean
+  ai_vision_provider: AiVisionProvider
+  ai_vision_base_url: string
+  ai_vision_model: string
+  has_ai_vision_api_key: boolean
   youtube_client_id: string
   has_youtube_client_secret: boolean
   has_youtube_token: boolean

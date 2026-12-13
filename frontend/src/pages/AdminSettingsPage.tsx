@@ -23,6 +23,7 @@ import { api } from '../api'
 import { BIBLE_VERSIONS } from '../constants/bible'
 import type {
   AdminSettings,
+  AiVisionProvider,
   InspectedElement,
   NucleusPrivacy,
   PlaylistPosition,
@@ -76,6 +77,18 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
   const [nucleusDefaultPlaylistPosition, setNucleusDefaultPlaylistPosition] =
     useState<PlaylistPosition>('Add to Bottom')
   const [nucleusIncludeInPodcastDefault, setNucleusIncludeInPodcastDefault] = useState(true)
+  const [aiVisionEnabled, setAiVisionEnabled] = useState(false)
+  const [aiVisionProvider, setAiVisionProvider] = useState<AiVisionProvider>('ollama')
+  const [aiVisionBaseUrl, setAiVisionBaseUrl] = useState('')
+  const [aiVisionModel, setAiVisionModel] = useState('qwen2.5vl:7b')
+  const [aiVisionApiKey, setAiVisionApiKey] = useState('')
+  const [testingAiVision, setTestingAiVision] = useState(false)
+  const [aiVisionDiag, setAiVisionDiag] = useState<{
+    ok: boolean
+    model_installed: boolean
+    available_models: string[]
+    message: string
+  } | null>(null)
   const [selectorsText, setSelectorsText] = useState('')
   const [testingNucleus, setTestingNucleus] = useState(false)
   const [inspectingNucleus, setInspectingNucleus] = useState(false)
@@ -149,6 +162,10 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
     setNucleusDefaultBibleVersion(cfg.nucleus_default_bible_version)
     setNucleusDefaultPlaylistPosition(cfg.nucleus_default_playlist_position)
     setNucleusIncludeInPodcastDefault(cfg.nucleus_include_in_podcast_default)
+    setAiVisionEnabled(Boolean(cfg.ai_vision_enabled))
+    setAiVisionProvider(cfg.ai_vision_provider === 'openai_compat' ? 'openai_compat' : 'ollama')
+    setAiVisionBaseUrl(cfg.ai_vision_base_url || '')
+    setAiVisionModel(cfg.ai_vision_model || 'qwen2.5vl:7b')
 
     setIncomingType(cfg.incoming_storage_type === 'smb' ? 'smb' : 'local')
     setArchiveType(cfg.archive_storage_type === 'smb' ? 'smb' : 'local')
@@ -351,11 +368,17 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
         nucleus_default_bible_version: nucleusDefaultBibleVersion,
         nucleus_default_playlist_position: nucleusDefaultPlaylistPosition,
         nucleus_include_in_podcast_default: nucleusIncludeInPodcastDefault,
+        ai_vision_enabled: aiVisionEnabled,
+        ai_vision_provider: aiVisionProvider,
+        ai_vision_base_url: aiVisionBaseUrl,
+        ai_vision_model: aiVisionModel,
       }
       if (nucleusPassword) payload.nucleus_password = nucleusPassword
+      if (aiVisionApiKey) payload.ai_vision_api_key = aiVisionApiKey
       const updated = await api.updateAdminSettings(payload)
       applySettingsToState(updated)
       setNucleusPassword('')
+      setAiVisionApiKey('')
 
       const parsed = JSON.parse(selectorsText) as Record<string, unknown>
       if (nucleusUrl.trim()) {
@@ -392,6 +415,25 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
       fail(err)
     } finally {
       setInspectingNucleus(false)
+    }
+  }
+
+  async function handleTestAiVision() {
+    setTestingAiVision(true)
+    setError(null)
+    setAiVisionDiag(null)
+    try {
+      const res = await api.testAiVision({
+        provider: aiVisionProvider,
+        base_url: aiVisionBaseUrl.trim(),
+        model: aiVisionModel.trim() || 'qwen2.5vl:7b',
+        api_key: aiVisionApiKey.trim() || undefined,
+      })
+      setAiVisionDiag(res)
+    } catch (err) {
+      fail(err)
+    } finally {
+      setTestingAiVision(false)
     }
   }
 
@@ -1929,6 +1971,111 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                 />
                 Enable &ldquo;Include in Podcast&rdquo; by default on Nucleus sermons
               </label>
+            </div>
+
+            <div className="space-y-3 rounded-lg border border-stone-200 bg-stone-50 p-4">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
+                  Screen Reading &amp; Local Vision AI Fallback (Optional)
+                </h3>
+                <p className="mt-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-900">
+                  <strong>Built-in DOM Screen Reader is always active:</strong> detects live
+                  Nucleus screens dynamically and logs <code>[Screen Read]</code> + screenshots
+                  whenever navigation doesn&rsquo;t go as planned.
+                </p>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-stone-800">
+                <input
+                  type="checkbox"
+                  checked={aiVisionEnabled}
+                  onChange={(e) => setAiVisionEnabled(e.target.checked)}
+                  className="h-4 w-4 rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                />
+                Enable Self-Hosted Local Vision AI Fallback (Ollama / OpenAI-compatible) — only
+                invoked if DOM navigation gets stuck on an unexpected or changed screen
+              </label>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    AI Server Provider
+                  </label>
+                  <select
+                    value={aiVisionProvider}
+                    onChange={(e) => setAiVisionProvider(e.target.value as AiVisionProvider)}
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="ollama">Ollama (Local Server)</option>
+                    <option value="openai_compat">OpenAI-Compatible (vLLM / llama.cpp)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Server URL
+                  </label>
+                  <input
+                    type="url"
+                    value={aiVisionBaseUrl}
+                    onChange={(e) => setAiVisionBaseUrl(e.target.value)}
+                    placeholder="http://192.168.32.104:11434"
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Vision Model
+                  </label>
+                  <input
+                    type="text"
+                    value={aiVisionModel}
+                    onChange={(e) => setAiVisionModel(e.target.value)}
+                    placeholder="qwen2.5vl:7b"
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    API Key (Optional){' '}
+                    {adminSettings?.has_ai_vision_api_key && (
+                      <span className="text-emerald-700">(saved)</span>
+                    )}
+                  </label>
+                  <input
+                    type="password"
+                    value={aiVisionApiKey}
+                    onChange={(e) => setAiVisionApiKey(e.target.value)}
+                    placeholder={
+                      adminSettings?.has_ai_vision_api_key
+                        ? 'Leave blank to keep existing'
+                        : 'Leave blank for Ollama'
+                    }
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={testingAiVision || !aiVisionBaseUrl.trim()}
+                  onClick={() => void handleTestAiVision()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
+                >
+                  {testingAiVision ? 'Testing Local AI...' : 'Test Local AI Connection'}
+                </button>
+                {aiVisionDiag && (
+                  <span
+                    className={`text-xs font-medium ${
+                      aiVisionDiag.model_installed ? 'text-emerald-800' : 'text-amber-800'
+                    }`}
+                  >
+                    {aiVisionDiag.message}
+                    {aiVisionDiag.available_models.length > 0 &&
+                      ` (Models: ${aiVisionDiag.available_models.join(', ')})`}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div>

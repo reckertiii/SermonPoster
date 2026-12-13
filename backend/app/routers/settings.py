@@ -12,13 +12,14 @@ from app.database import get_all_settings_masked, get_setting, set_setting
 from app.models import (
     AdminSettingsResponse,
     AdminSettingsUpdate,
+    AiVisionTestRequest,
     PublicSettingsResponse,
     SmbConnectionRequest,
     SmbMkdirRequest,
     StorageMkdirRequest,
 )
 from app.security import AuthenticatedUser, get_current_user, require_admin
-from app.services import nucleus, smb_storage, storage
+from app.services import nucleus, smb_storage, storage, vision_ai
 from app.template_engine import DEFAULT_CHURCH_NAME, DEFAULT_FOOTER_TEMPLATE, most_recent_sunday
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -134,6 +135,41 @@ def update_admin_settings(
             "nucleus_include_in_podcast_default",
             "true" if payload.nucleus_include_in_podcast_default else "false",
             is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.ai_vision_enabled is not None:
+        set_setting(
+            "ai_vision_enabled",
+            "true" if payload.ai_vision_enabled else "false",
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.ai_vision_provider is not None:
+        set_setting(
+            "ai_vision_provider",
+            payload.ai_vision_provider,
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.ai_vision_base_url is not None:
+        set_setting(
+            "ai_vision_base_url",
+            payload.ai_vision_base_url.strip(),
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.ai_vision_model is not None:
+        set_setting(
+            "ai_vision_model",
+            payload.ai_vision_model.strip() or "qwen2.5vl:7b",
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.ai_vision_api_key is not None and payload.ai_vision_api_key != "":
+        set_setting(
+            "ai_vision_api_key",
+            payload.ai_vision_api_key.strip(),
+            is_encrypted=True,
             settings=cfg,
         )
     if payload.youtube_client_id is not None:
@@ -392,6 +428,28 @@ async def inspect_nucleus_form(
     try:
         return await nucleus.inspect_sermon_form(cfg.debug_dir / "admin", settings=cfg)
     except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/ai-vision/test")
+async def test_ai_vision_connection(
+    payload: AiVisionTestRequest,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    cfg = get_settings()
+    api_key = (
+        payload.api_key
+        if payload.api_key is not None and payload.api_key != ""
+        else get_setting("ai_vision_api_key", cfg)
+    )
+    try:
+        return await vision_ai.test_vision_ai_connection(
+            provider=payload.provider,
+            base_url=payload.base_url,
+            model=payload.model,
+            api_key=api_key,
+        )
+    except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

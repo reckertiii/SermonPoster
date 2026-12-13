@@ -900,3 +900,471 @@ async def test_nucleus_dropdown_does_not_click_unrelated_page_text():
     )
     assert ok is False
     assert unrelated_clicks == []
+
+
+def test_nucleus_screen_classifier_and_summary():
+    cases = [
+        (
+            {
+                "url": "https://app.nucleus.church/accounts/sign-up",
+                "headings": ["Let's sign up!"],
+                "buttons": [{"text": "Sign In", "disabled": False}],
+                "inputs": [{"tag": "input", "type": "email", "placeholder": "Email"}],
+                "alerts": [],
+                "body_snippet": "Already have an account? Sign In",
+            },
+            "signup",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/accounts/sign-in",
+                "headings": ["Sign in"],
+                "buttons": [{"text": "Continue", "disabled": False}],
+                "inputs": [{"tag": "input", "type": "password", "placeholder": "Password"}],
+                "alerts": [],
+                "body_snippet": "Enter your password",
+            },
+            "login",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/new",
+                "headings": ["What is this sermon called?"],
+                "buttons": [{"text": "Continue", "disabled": True}],
+                "inputs": [{"tag": "input", "type": "text", "placeholder": "Sermon title"}],
+                "alerts": [],
+                "body_snippet": "Give your sermon a title",
+            },
+            "title",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/new",
+                "headings": ["Add a brief description"],
+                "buttons": [{"text": "Continue", "disabled": False}],
+                "inputs": [{"tag": "textarea", "type": "", "placeholder": "Description"}],
+                "alerts": [],
+                "body_snippet": "Add a brief description",
+            },
+            "description",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/new",
+                "headings": ["Who's speaking?"],
+                "buttons": [{"text": "Continue", "disabled": False}],
+                "inputs": [{"tag": "input", "type": "text", "placeholder": "Choose existing speaker..."}],
+                "alerts": [],
+                "body_snippet": "Who's speaking?",
+            },
+            "speakers",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/new",
+                "headings": ["Now, add the date & time"],
+                "buttons": [{"text": "Create Sermon", "disabled": False}],
+                "inputs": [{"tag": "input", "type": "text", "placeholder": "mm/dd/yyyy"}],
+                "alerts": [],
+                "body_snippet": "Create Sermon",
+            },
+            "date_time",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1/setup",
+                "headings": ["Choose this sermon's privacy"],
+                "buttons": [{"text": "Continue", "disabled": False}],
+                "inputs": [],
+                "alerts": [],
+                "body_snippet": "Public Hidden Private",
+            },
+            "privacy",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1/setup",
+                "headings": ["Need to add it to a playlist?"],
+                "buttons": [{"text": "Continue", "disabled": True}],
+                "inputs": [{"tag": "input", "role": "combobox", "placeholder": "Choose playlist"}],
+                "alerts": [],
+                "body_snippet": "Yes, add it to a playlist",
+            },
+            "playlist",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1",
+                "headings": ["Sermon Info & Media", "Media Sources"],
+                "buttons": [{"text": "Publish", "disabled": False}],
+                "inputs": [],
+                "alerts": [],
+                "body_snippet": "Media Sources Scripture Topics",
+            },
+            "editor",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1/publish",
+                "headings": ["Ready to publish this sermon?"],
+                "buttons": [{"text": "Yes! Publish now", "disabled": False}],
+                "inputs": [],
+                "alerts": [],
+                "body_snippet": "Yes! Publish now",
+            },
+            "publish_confirm",
+        ),
+        (
+            {
+                "url": "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1/setup",
+                "headings": ["Confirm Series Sync"],
+                "buttons": [{"text": "Continue", "disabled": False}],
+                "inputs": [],
+                "alerts": ["Optional preview"],
+                "body_snippet": "Something brand new",
+            },
+            "unknown",
+        ),
+    ]
+
+    for snap, expected in cases:
+        assert nucleus._classify_nucleus_screen(snap) == expected
+
+    summary = nucleus._format_screen_summary(
+        {
+            "url": "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1/setup",
+            "headings": ["Sermon Setup"],
+            "buttons": [
+                {"text": "Continue", "disabled": True},
+                {"text": "Skip", "disabled": False},
+            ],
+            "inputs": [{"tag": "input", "type": "text", "placeholder": "Series name"}],
+            "alerts": ["Please pick a playlist"],
+            "body_snippet": "Need to add it to a playlist?",
+        },
+        "playlist",
+    )
+    assert "[Screen Read: playlist]" in summary
+    assert "Continue [disabled]" in summary
+    assert "Series name" in summary
+    assert "Alerts: Please pick a playlist" in summary
+
+
+async def test_adaptive_wizard_recovers_from_delayed_privacy_and_unexpected_screen(
+    app_env, tmp_path
+):
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    class WizardState:
+        def __init__(self):
+            self.screen = "privacy"
+            self.privacy_continue_clicks = 0
+            self.playlist_selected = ""
+            self.playlist_dropdown_open = False
+            self.typed = ""
+
+    class AdaptiveLocator:
+        def __init__(self, state: WizardState, kind: str, payload=None):
+            self.state = state
+            self.kind = kind
+            self.payload = payload
+
+        @property
+        def first(self):
+            return self
+
+        @property
+        def last(self):
+            return self
+
+        def filter(self, has=None, has_text=None, has_not_text=None, **_kwargs):
+            txt = has_text.pattern if hasattr(has_text, "pattern") else str(has_text or "")
+            if self.kind == "box_chain":
+                if "Yes, add it to a playlist" in txt:
+                    return AdaptiveLocator(self.state, "playlist_box")
+                return AdaptiveLocator(self.state, "privacy_box")
+            if self.kind == "option_list":
+                return AdaptiveLocator(self.state, "playlist_option", txt)
+            return self
+
+        def locator(self, selector: str):
+            sel = selector.lower()
+            if "continue" in sel:
+                return AdaptiveLocator(self.state, f"{self.kind}_continue", selector)
+            if "combobox" in sel or "select" in sel or "input" in sel:
+                return AdaptiveLocator(self.state, f"{self.kind}_dropdown", selector)
+            if "option" in sel or "listbox" in sel:
+                return AdaptiveLocator(self.state, "option_list", selector)
+            return AdaptiveLocator(self.state, "missing", selector)
+
+        def get_by_text(self, text, exact=False):
+            s = str(text)
+            if "Need to add it to a playlist" in s:
+                return AdaptiveLocator(self.state, "playlist_heading")
+            if "Choose this sermon" in s:
+                return AdaptiveLocator(self.state, "privacy_heading")
+            if "Yes, add it to a playlist" in s:
+                return AdaptiveLocator(self.state, "playlist_yes_card")
+            if "Media Sources" in s:
+                return AdaptiveLocator(self.state, "editor_heading")
+            return AdaptiveLocator(self.state, "text_marker", s)
+
+        async def scroll_into_view_if_needed(self):
+            return None
+
+        async def wait_for(self, state="visible", timeout=0):
+            s = self.state.screen
+            if state == "hidden":
+                if self.kind == "privacy_heading" and s != "privacy":
+                    return None
+                if self.kind == "playlist_heading" and s != "playlist":
+                    return None
+                raise PlaywrightTimeoutError("still visible")
+            if self.kind in ("privacy_heading", "privacy_box", "privacy_box_continue") and s == "privacy":
+                return None
+            if self.kind in (
+                "playlist_heading",
+                "playlist_box",
+                "playlist_yes_card",
+                "playlist_box_dropdown",
+                "playlist_box_continue",
+            ) and s == "playlist":
+                return None
+            if self.kind == "page_continue" and s in ("privacy", "unknown"):
+                return None
+            if self.kind == "editor_heading" and s == "editor":
+                return None
+            if self.kind == "playlist_option" and self.state.playlist_dropdown_open:
+                return None
+            raise PlaywrightTimeoutError(f"not visible on {s}: {self.kind}")
+
+        async def click(self, timeout=0, force=False):
+            if self.kind in ("privacy_box_continue", "page_continue"):
+                if self.state.screen == "privacy":
+                    self.state.privacy_continue_clicks += 1
+                    # First two internal clicks stay on privacy; third (outer retry) advances to playlist
+                    if self.state.privacy_continue_clicks >= 3:
+                        self.state.screen = "playlist"
+                elif self.state.screen == "unknown":
+                    self.state.screen = "editor"
+            elif self.kind == "playlist_box_dropdown":
+                self.state.playlist_dropdown_open = True
+            elif self.kind == "playlist_option":
+                self.state.playlist_selected = "James"
+                self.state.playlist_dropdown_open = False
+            elif self.kind == "playlist_box_continue":
+                assert self.state.playlist_selected == "James"
+                self.state.screen = "unknown"
+
+        async def focus(self):
+            return None
+
+        async def fill(self, value: str, force=False):
+            self.state.typed = value
+
+    class FakeKeyboard:
+        def __init__(self, state: WizardState):
+            self.state = state
+
+        async def type(self, text: str, delay=0):
+            self.state.typed += text
+
+    class FakeAdaptivePage:
+        def __init__(self):
+            self.state = WizardState()
+            self.keyboard = FakeKeyboard(self.state)
+
+        @property
+        def url(self) -> str:
+            if self.state.screen == "editor":
+                return "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1"
+            return "https://app.nucleus.church/c/abc/sermons/sermons/sermon_1/setup"
+
+        async def wait_for_timeout(self, ms):
+            return None
+
+        async def screenshot(self, path="", full_page=True):
+            return b"fake-png"
+
+        async def evaluate(self, _script: str):
+            s = self.state.screen
+            if s == "privacy":
+                return {
+                    "url": self.url,
+                    "headings": ["Choose this sermon's privacy"],
+                    "buttons": [{"text": "Continue", "disabled": False}],
+                    "inputs": [],
+                    "alerts": [],
+                    "body_snippet": "Choose this sermon's privacy Public Hidden Private",
+                }
+            if s == "playlist":
+                return {
+                    "url": self.url,
+                    "headings": ["Need to add it to a playlist?"],
+                    "buttons": [{"text": "Continue", "disabled": False}],
+                    "inputs": [{"tag": "input", "role": "combobox", "placeholder": "Playlist"}],
+                    "alerts": [],
+                    "body_snippet": "Yes, add it to a playlist",
+                }
+            if s == "unknown":
+                return {
+                    "url": self.url,
+                    "headings": ["Confirm New Podcast Artwork"],
+                    "buttons": [{"text": "Continue", "disabled": False}],
+                    "inputs": [],
+                    "alerts": [],
+                    "body_snippet": "Unexpected confirmation interstitial",
+                }
+            return {
+                "url": self.url,
+                "headings": ["Sermon Info & Media", "Media Sources"],
+                "buttons": [{"text": "Publish", "disabled": False}],
+                "inputs": [],
+                "alerts": [],
+                "body_snippet": "Media Sources",
+            }
+
+        def get_by_text(self, text, exact=False):
+            return AdaptiveLocator(self.state, "page").get_by_text(text, exact=exact)
+
+        def locator(self, selector: str):
+            if selector in ("div, section, form", "div, form, section"):
+                return AdaptiveLocator(self.state, "box_chain", selector)
+            if "continue" in selector.lower():
+                return AdaptiveLocator(self.state, "page_continue", selector)
+            if "option" in selector.lower() or "listbox" in selector.lower():
+                return AdaptiveLocator(self.state, "option_list", selector)
+            return AdaptiveLocator(self.state, "missing", selector)
+
+    fake_page = FakeAdaptivePage()
+    logs: list[str] = []
+    shots: list[str] = []
+    await nucleus._fill_wizard_steps(
+        fake_page,
+        {
+            "title": "Patience",
+            "sermon_date": "2026-12-13",
+            "playlist_name": "James",
+            "nucleus_privacy": "public",
+            "nucleus_playlist_position": "Add to Bottom",
+        },
+        dict(nucleus.DEFAULT_NUCLEUS_SELECTORS),
+        5000,
+        logs.append,
+        screenshot_dir=tmp_path,
+        screenshots=shots,
+        settings=app_env["settings"],
+    )
+
+    assert fake_page.state.screen == "editor"
+    assert fake_page.state.playlist_selected == "James"
+    assert any("[Screen Read: privacy]" in line for line in logs)
+    assert any("[Screen Read: unknown]" in line for line in logs)
+    assert "nucleus_stuck_privacy.png" in shots
+    assert any(name.startswith("nucleus_unexpected_") for name in shots)
+
+
+def test_vision_ai_action_parsing_and_safety_guardrails():
+    from app.services import vision_ai
+
+    valid_click = vision_ai.parse_ai_navigation_action(
+        '```json\n{"action": "click_text", "target": "Continue", "reason": "Move forward"}\n```'
+    )
+    assert valid_click == {"action": "click_text", "target": "Continue", "reason": "Move forward"}
+
+    valid_fill = vision_ai.parse_ai_navigation_action(
+        '{"action": "fill_input", "placeholder": "Chapter", "value": "5", "reason": "Fill chapter"}'
+    )
+    assert valid_fill == {
+        "action": "fill_input",
+        "placeholder": "Chapter",
+        "value": "5",
+        "reason": "Fill chapter",
+    }
+
+    valid_key = vision_ai.parse_ai_navigation_action(
+        '{"action": "press_key", "key": "enter", "reason": "Submit"}'
+    )
+    assert valid_key == {"action": "press_key", "key": "Enter", "reason": "Submit"}
+
+    for bad_target in ("Delete Sermon", "Cancel", "Sign Out"):
+        blocked = vision_ai.parse_ai_navigation_action(
+            json.dumps({"action": "click_text", "target": bad_target, "reason": "test"})
+        )
+        assert blocked["action"] == "none"
+        assert "destructive" in blocked["reason"].lower()
+
+    assert vision_ai.parse_ai_navigation_action("not json")["action"] == "none"
+
+
+def test_ai_vision_settings_roundtrip_and_ollama_test_endpoint(app_env, monkeypatch):
+    import httpx
+    from app.database import get_setting
+
+    client = app_env["client"]
+    settings = app_env["settings"]
+    client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin-test-pass"},
+    )
+
+    put_res = client.put(
+        "/api/settings",
+        json={
+            "ai_vision_enabled": True,
+            "ai_vision_provider": "ollama",
+            "ai_vision_base_url": "http://192.168.32.104:11434",
+            "ai_vision_model": "qwen2.5vl:7b",
+            "ai_vision_api_key": "local-secret-token",
+        },
+    )
+    assert put_res.status_code == 200
+    body = put_res.json()
+    assert body["ai_vision_enabled"] is True
+    assert body["ai_vision_provider"] == "ollama"
+    assert body["ai_vision_base_url"] == "http://192.168.32.104:11434"
+    assert body["ai_vision_model"] == "qwen2.5vl:7b"
+    assert body["has_ai_vision_api_key"] is True
+    assert "local-secret-token" not in json.dumps(body)
+    assert get_setting("ai_vision_api_key", settings) == "local-secret-token"
+
+    class FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, url: str, headers=None):
+            assert url == "http://192.168.32.104:11434/api/tags"
+            assert headers == {"Authorization": "Bearer local-secret-token"}
+            return FakeResp({"models": [{"name": "qwen2.5vl:7b"}, {"name": "llama3.2:3b"}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    test_res = client.post(
+        "/api/settings/ai-vision/test",
+        json={
+            "provider": "ollama",
+            "base_url": "http://192.168.32.104:11434",
+            "model": "qwen2.5vl:7b",
+        },
+    )
+    assert test_res.status_code == 200
+    diag = test_res.json()
+    assert diag["ok"] is True
+    assert diag["model_installed"] is True
+    assert "qwen2.5vl:7b" in diag["available_models"]

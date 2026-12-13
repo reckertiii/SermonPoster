@@ -10,6 +10,7 @@ from playwright.async_api import Locator, Page, TimeoutError as PlaywrightTimeou
 
 from app.config import Settings, get_settings
 from app.database import get_setting
+from app.services import vision_ai
 from app.template_engine import format_date_nucleus, format_time_nucleus
 
 LEGACY_LOGIN_URL = "https://app.nucleus.church/login"
@@ -497,6 +498,310 @@ async def _is_visible_quick(loc: Locator, timeout_ms: int = 400) -> bool:
         return False
 
 
+async def _read_screen_snapshot(page: Page) -> dict[str, Any]:
+    """Capture a lightweight snapshot of visible headings, buttons, inputs, alerts, and text."""
+    empty: dict[str, Any] = {
+        "url": str(getattr(page, "url", "") or ""),
+        "headings": [],
+        "buttons": [],
+        "inputs": [],
+        "alerts": [],
+        "body_snippet": "",
+    }
+    eval_fn = getattr(page, "evaluate", None)
+    if not callable(eval_fn):
+        return empty
+    try:
+        raw = await eval_fn(
+            """() => {
+                const isVis = (el) => {
+                    if (!el) return false;
+                    const st = window.getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') {
+                        return false;
+                    }
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+                const headings = [];
+                const seenH = new Set();
+                for (const el of document.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+                    if (!isVis(el)) continue;
+                    const t = norm(el.innerText);
+                    if (t && !seenH.has(t)) {
+                        seenH.add(t);
+                        headings.push(t.slice(0, 100));
+                        if (headings.length >= 6) break;
+                    }
+                }
+                const buttons = [];
+                for (const el of document.querySelectorAll('button, a, [role="button"]')) {
+                    if (!isVis(el)) continue;
+                    const t = norm(el.innerText || el.getAttribute('aria-label') || '');
+                    if (!t) continue;
+                    const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
+                    buttons.push({ text: t.slice(0, 60), disabled });
+                    if (buttons.length >= 15) break;
+                }
+                const inputs = [];
+                for (const el of document.querySelectorAll(
+                    'input:not([type="hidden"]), textarea, select, [role="combobox"], [contenteditable="true"]'
+                )) {
+                    if (!isVis(el)) continue;
+                    inputs.push({
+                        tag: el.tagName.toLowerCase(),
+                        type: el.getAttribute('type') || '',
+                        placeholder: (el.getAttribute('placeholder') || '').slice(0, 60),
+                        aria_label: (el.getAttribute('aria-label') || '').slice(0, 60),
+                        role: el.getAttribute('role') || '',
+                    });
+                    if (inputs.length >= 15) break;
+                }
+                const alerts = [];
+                const seenA = new Set();
+                for (const el of document.querySelectorAll('[role="alert"], [aria-live="assertive"], [class*="error" i]')) {
+                    if (!isVis(el)) continue;
+                    const t = norm(el.innerText);
+                    if (t && !seenA.has(t)) {
+                        seenA.add(t);
+                        alerts.push(t.slice(0, 120));
+                        if (alerts.length >= 4) break;
+                    }
+                }
+                const bodySnippet = norm(document.body ? document.body.innerText : '').slice(0, 500);
+                return {
+                    url: window.location.href || '',
+                    headings,
+                    buttons,
+                    inputs,
+                    alerts,
+                    body_snippet: bodySnippet,
+                };
+            }"""
+        )
+        if isinstance(raw, dict):
+            return raw
+    except Exception:
+        pass
+    return empty
+
+
+def _classify_nucleus_screen(snapshot: dict[str, Any]) -> str:
+    """Identify which Nucleus screen is currently displayed from its visible DOM snapshot."""
+    url_low = str(snapshot.get("url") or "").lower()
+    headings = [str(h) for h in (snapshot.get("headings") or [])]
+    buttons = snapshot.get("buttons") or []
+    btn_texts = [
+        str(b.get("text") if isinstance(b, dict) else b)
+        for b in buttons
+    ]
+    inputs = snapshot.get("inputs") or []
+    body = str(snapshot.get("body_snippet") or "")
+    combined = " ".join(headings + btn_texts + [body]).lower()
+
+    if "media sources" in combined or "sermon info & media" in combined:
+        return "editor"
+    if "ready to publish this sermon" in combined or "yes! publish now" in combined:
+        return "publish_confirm"
+    if "let's sign up" in combined or "let’s sign up" in combined or "already have an account" in combined:
+        return "signup"
+
+    has_auth_input = any(
+        isinstance(inp, dict)
+        and (
+            (inp.get("type") or "").lower() in ("email", "password")
+            or "email" in ((inp.get("placeholder") or "") + (inp.get("aria_label") or "")).lower()
+            or "password" in ((inp.get("placeholder") or "") + (inp.get("aria_label") or "")).lower()
+        )
+        for inp in inputs
+    )
+    if any(tok in url_low for tok in ("/sign-in", "/signin", "/login")) and has_auth_input:
+        return "login"
+
+    if "need to add it to a playlist" in combined or "yes, add it to a playlist" in combined:
+        return "playlist"
+    if "choose this sermon" in combined and "privacy" in combined:
+        return "privacy"
+
+    has_date_time_input = any(
+        isinstance(inp, dict)
+        and (
+            (inp.get("type") or "").lower() in ("date", "time")
+            or any(
+                k in (inp.get("placeholder") or "").lower()
+                for k in ("/", ":", "mm/dd", "date", "time")
+            )
+        )
+        for inp in inputs
+    )
+    has_create_btn = any("create sermon" in bt.lower() for bt in btn_texts)
+    if (
+        "date & time" in combined
+        or "date and time" in combined
+        or "add the date" in combined
+        or (has_create_btn and has_date_time_input and "/new" in url_low)
+    ):
+        return "date_time"
+
+    if (
+        "who's speaking" in combined
+        or "who’s speaking" in combined
+        or "who is speaking" in combined
+        or "choose existing speaker" in combined
+    ):
+        return "speakers"
+
+    if "add a brief description" in combined or "brief description" in combined:
+        return "description"
+
+    has_title_input = any(
+        isinstance(inp, dict)
+        and (
+            (inp.get("type") or "").lower() in ("", "text")
+            or "title" in ((inp.get("placeholder") or "") + (inp.get("aria_label") or "")).lower()
+        )
+        for inp in inputs
+    )
+    if (
+        "sermon title" in combined
+        or "what is this sermon" in combined
+        or ("/new" in url_low and has_title_input)
+    ):
+        return "title"
+
+    return "unknown"
+
+
+def _format_screen_summary(snapshot: dict[str, Any], screen_kind: str | None = None) -> str:
+    """Format a compact 1-line screen-reader summary suitable for Activity Logs."""
+    kind = screen_kind or _classify_nucleus_screen(snapshot)
+    url = str(snapshot.get("url") or "unknown")
+    headings = ", ".join(str(h) for h in (snapshot.get("headings") or [])[:4]) or "none"
+
+    btn_parts: list[str] = []
+    for btn in (snapshot.get("buttons") or [])[:8]:
+        if isinstance(btn, dict):
+            txt = str(btn.get("text") or "").strip()
+            if txt:
+                btn_parts.append(f"{txt} [disabled]" if btn.get("disabled") else txt)
+        elif btn:
+            btn_parts.append(str(btn))
+    buttons_desc = ", ".join(btn_parts) or "none"
+
+    field_parts: list[str] = []
+    for inp in (snapshot.get("inputs") or [])[:6]:
+        if isinstance(inp, dict):
+            desc = (
+                inp.get("placeholder")
+                or inp.get("aria_label")
+                or inp.get("type")
+                or inp.get("role")
+                or inp.get("tag")
+                or "input"
+            )
+            field_parts.append(str(desc))
+        elif inp:
+            field_parts.append(str(inp))
+    fields_desc = ", ".join(field_parts) or "none"
+
+    alerts_desc = "; ".join(str(a) for a in (snapshot.get("alerts") or [])[:2])
+    summary = (
+        f"[Screen Read: {kind}] URL={url} | Headings: {headings} | "
+        f"Buttons: {buttons_desc} | Fields: {fields_desc}"
+    )
+    if alerts_desc:
+        summary += f" | Alerts: {alerts_desc}"
+    return summary
+
+
+async def _log_screen_read(
+    page: Page, log_cb: Callable[[str], None], prefix: str = ""
+) -> tuple[dict[str, Any], str]:
+    snapshot = await _read_screen_snapshot(page)
+    kind = _classify_nucleus_screen(snapshot)
+    summary = _format_screen_summary(snapshot, kind)
+    log_cb(f"{prefix} {summary}".strip() if prefix else summary)
+    return snapshot, kind
+
+
+async def _try_vision_ai_recovery(
+    page: Page,
+    goal: str,
+    log_cb: Callable[[str], None],
+    settings: Settings | None = None,
+) -> bool:
+    """Optionally ask self-hosted Vision AI for one safe UI recovery step when stuck."""
+    try:
+        if not vision_ai.is_vision_ai_enabled(settings):
+            return False
+    except Exception:
+        return False
+
+    snapshot = await _read_screen_snapshot(page)
+    summary = _format_screen_summary(snapshot)
+    try:
+        shot_bytes = await page.screenshot(full_page=False)
+    except Exception:
+        shot_bytes = b""
+
+    suggestion = await vision_ai.suggest_recovery_action(
+        shot_bytes, summary, goal, settings=settings
+    )
+    action = str(suggestion.get("action") or "none")
+    reason = str(suggestion.get("reason") or "")
+    log_cb(f"[Local AI] Suggested action={action} ({reason or 'no reason'})")
+
+    if action == "click_text":
+        target = str(suggestion.get("target") or "").strip()
+        if not target:
+            return False
+        btn = (
+            page.locator('button, a, [role="button"], [role="option"]')
+            .filter(has_text=target)
+            .first
+        )
+        if await _click_if_visible(btn, timeout_ms=2500, force=True):
+            await page.wait_for_timeout(1000)
+            return True
+        txt = page.get_by_text(target, exact=False).first
+        if await _click_if_visible(txt, timeout_ms=2000, force=True):
+            await page.wait_for_timeout(1000)
+            return True
+        return False
+
+    if action == "fill_input":
+        ph = str(suggestion.get("placeholder") or "").strip()
+        val = str(suggestion.get("value") or "")
+        safe_ph = ph.replace('"', '\\"')
+        loc = await _find_first_locator(
+            page,
+            f'input[placeholder*="{safe_ph}" i], textarea[placeholder*="{safe_ph}" i], '
+            f'input[aria-label*="{safe_ph}" i]',
+            timeout_ms=2500,
+        )
+        if loc is not None:
+            await loc.click(force=True)
+            await loc.fill(val)
+            await page.wait_for_timeout(400)
+            return True
+        return False
+
+    if action == "press_key":
+        key = str(suggestion.get("key") or "")
+        if key:
+            await page.keyboard.press(key)
+            await page.wait_for_timeout(500)
+            return True
+        return False
+
+    if action == "wait":
+        await page.wait_for_timeout(1500)
+        return True
+
+    return False
+
+
 async def _focus_combobox_and_type(
     page: Page, input_loc: Locator | None, text: str
 ) -> None:
@@ -657,15 +962,13 @@ async def _select_dropdown_option(
     )
 
 
-async def _fill_wizard_steps(
+async def _step_wizard_title(
     page: Page,
     job: dict[str, Any],
     selectors: dict[str, Any],
     timeout_ms: int,
     log_cb: Callable[[str], None],
 ) -> None:
-    """Drive the multi-step Nucleus Create Sermon wizard up to Sermon Info & Media."""
-    # Step 1: Sermon Title
     log_cb("Entering sermon title...")
     title_loc = await _find_first_locator(page, str(selectors["title_input"]), timeout_ms)
     if title_loc is None:
@@ -673,7 +976,14 @@ async def _fill_wizard_steps(
     await title_loc.fill(job["title"])
     await _click_continue(page, selectors, timeout_ms)
 
-    # Step 2: Add a brief description
+
+async def _step_wizard_description(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
     desc_heading = page.get_by_text("Add a brief description", exact=False).first
     if await _click_if_visible(desc_heading, timeout_ms=4000) or (
         await _find_first_locator(page, str(selectors["description_input"]), 2500) is not None
@@ -690,7 +1000,14 @@ async def _fill_wizard_steps(
                     await page.keyboard.type(desc_text)
         await _click_continue(page, selectors, timeout_ms)
 
-    # Step 3: Who's speaking?
+
+async def _step_wizard_speakers(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
     speaker_names = _resolve_speaker_list(job)
     if not speaker_names:
         speaker_names = [str(selectors.get("speaker_fallback_name") or "Guest Speaker")]
@@ -704,7 +1021,14 @@ async def _fill_wizard_steps(
     await _fill_nucleus_speakers(page, speaker_names, selectors, timeout_ms, log_cb)
     await _click_continue(page, selectors, timeout_ms)
 
-    # Step 4: Now, add the date & time
+
+async def _step_wizard_date_time(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
     log_cb("Setting sermon date and service time...")
     date_loc = await _find_first_locator(page, str(selectors["date_input"]), timeout_ms)
     if date_loc is None:
@@ -736,127 +1060,311 @@ async def _fill_wizard_steps(
     await create_btn.click()
     await page.wait_for_timeout(1500)
 
-    # Step 5: Choose this sermon's privacy
+
+async def _step_wizard_privacy(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
     privacy_heading = page.get_by_text("Choose this sermon", exact=False).first
     try:
         await privacy_heading.wait_for(state="visible", timeout=8000)
-        privacy = str(job.get("nucleus_privacy") or "public").strip().capitalize()
-        log_cb(f"Setting Nucleus privacy to '{privacy}'...")
-        privacy_box = (
-            page.locator("div, section, form")
-            .filter(has=page.get_by_text(privacy, exact=True))
-            .filter(has=page.locator('button:has-text("Continue")'))
-            .last
-        )
-        if not await _is_visible_quick(privacy_box, timeout_ms=1200):
-            card = page.get_by_text(privacy, exact=True).first
-            await _click_if_visible(card, timeout_ms=3000)
-            await page.wait_for_timeout(400)
-        cont_scope = privacy_box if await _is_visible_quick(privacy_box) else None
-        await _click_continue(page, selectors, timeout_ms, container=cont_scope)
-        try:
-            await privacy_heading.wait_for(state="hidden", timeout=6000)
-        except PlaywrightTimeoutError:
-            retry_btn = page.locator('button:has-text("Continue"):not([disabled]) >> visible=true').first
-            if await _click_if_visible(retry_btn, timeout_ms=2000, force=True):
-                await page.wait_for_timeout(1200)
     except PlaywrightTimeoutError:
-        pass
+        return
+    privacy = str(job.get("nucleus_privacy") or "public").strip().capitalize()
+    log_cb(f"Setting Nucleus privacy to '{privacy}'...")
+    privacy_box = (
+        page.locator("div, section, form")
+        .filter(has=page.get_by_text(privacy, exact=True))
+        .filter(has=page.locator('button:has-text("Continue")'))
+        .last
+    )
+    if not await _is_visible_quick(privacy_box, timeout_ms=1200):
+        card = page.get_by_text(privacy, exact=True).first
+        await _click_if_visible(card, timeout_ms=3000)
+        await page.wait_for_timeout(400)
+    cont_scope = privacy_box if await _is_visible_quick(privacy_box) else None
+    await _click_continue(page, selectors, timeout_ms, container=cont_scope)
+    try:
+        await privacy_heading.wait_for(state="hidden", timeout=6000)
+    except PlaywrightTimeoutError:
+        retry_btn = page.locator('button:has-text("Continue"):not([disabled]) >> visible=true').first
+        if await _click_if_visible(retry_btn, timeout_ms=2000, force=True):
+            await page.wait_for_timeout(1200)
 
-    # Step 6: Need to add it to a playlist?
+
+async def _step_wizard_playlist(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
     playlist_heading = page.get_by_text("Need to add it to a playlist", exact=False).first
     try:
         await playlist_heading.wait_for(state="visible", timeout=8000)
-        series_name = (job.get("playlist_name") or "").strip()
-        if not series_name:
-            log_cb("Skipping Nucleus playlist step (standalone sermon)...")
-            nope = page.get_by_text("Nope, all good right now", exact=False).first
-            await _click_if_visible(nope, timeout_ms=3000)
-            await page.wait_for_timeout(500)
-            cont = page.locator('button:has-text("Continue"):visible').first
-            await _click_if_visible(cont, timeout_ms=1500)
-        else:
-            log_cb(f"Selecting Nucleus playlist '{series_name}'...")
-            yes_card = page.get_by_text("Yes, add it to a playlist", exact=False).first
-            await _click_if_visible(yes_card, timeout_ms=3000)
-            await page.wait_for_timeout(400)
+    except PlaywrightTimeoutError:
+        return
 
-            card_box = page.locator("div, form, section").filter(
-                has_text="Yes, add it to a playlist"
-            ).last
-            pl_field = (
-                card_box.locator("div")
-                .filter(has_text=re.compile(r"\bPLAYLIST\b", re.I))
-                .filter(has_not_text=re.compile(r"\bPOSITION\b", re.I))
+    series_name = (job.get("playlist_name") or "").strip()
+    if not series_name:
+        log_cb("Skipping Nucleus playlist step (standalone sermon)...")
+        nope = page.get_by_text("Nope, all good right now", exact=False).first
+        await _click_if_visible(nope, timeout_ms=3000)
+        await page.wait_for_timeout(500)
+        cont = page.locator('button:has-text("Continue"):not([disabled]) >> visible=true').first
+        await _click_if_visible(cont, timeout_ms=1500)
+        return
+
+    log_cb(f"Selecting Nucleus playlist '{series_name}'...")
+    card_box = (
+        page.locator("div, form, section")
+        .filter(has_text="Yes, add it to a playlist")
+        .filter(has=page.locator('button:has-text("Continue")'))
+        .last
+    )
+    if not await _is_visible_quick(card_box, timeout_ms=1000):
+        yes_card = page.get_by_text("Yes, add it to a playlist", exact=False).first
+        await _click_if_visible(yes_card, timeout_ms=3000)
+        await page.wait_for_timeout(400)
+    if not await _is_visible_quick(card_box, timeout_ms=1000):
+        card_box = (
+            page.locator("div, form, section")
+            .filter(has_text="Yes, add it to a playlist")
+            .last
+        )
+
+    pl_field = (
+        card_box.locator("div")
+        .filter(has_text=re.compile(r"\bPLAYLIST\b", re.I))
+        .filter(has_not_text=re.compile(r"\bPOSITION\b", re.I))
+        .last
+    )
+    pl_trigger = pl_field.locator(
+        '[class*="control" i], [class*="placeholder" i], select, [class*="select" i], [tabindex]'
+    ).first
+    pl_input = pl_field.locator('input[role="combobox"], input').first
+    selected_ok = False
+    clicked_dropdown = await _click_if_visible(pl_trigger, timeout_ms=2500, force=True)
+    if not clicked_dropdown:
+        clicked_dropdown = await _click_if_visible(pl_input, timeout_ms=1500, force=True)
+    if not clicked_dropdown:
+        fallback_dropdown = card_box.locator('[role="combobox"], select, input').first
+        clicked_dropdown = await _click_if_visible(
+            fallback_dropdown, timeout_ms=1500, force=True
+        )
+    if clicked_dropdown:
+        await page.wait_for_timeout(350)
+        try:
+            await pl_input.wait_for(state="visible", timeout=500)
+            await _focus_combobox_and_type(page, pl_input, series_name)
+            await page.wait_for_timeout(350)
+        except PlaywrightTimeoutError:
+            pass
+        role_opt = (
+            page.locator('[role="option"], [id*="-option-"], [role="listbox"] > *')
+            .filter(has_text=re.compile(re.escape(series_name), re.I))
+            .first
+        )
+        selected_ok = await _click_if_visible(role_opt, timeout_ms=2000, force=True)
+        if not selected_ok:
+            menu_opt = (
+                page.locator('[role="listbox"], [id*="-listbox"], [class*="menu" i]')
+                .last.get_by_text(series_name, exact=False)
                 .last
             )
-            pl_trigger = pl_field.locator(
-                '[class*="control" i], [class*="placeholder" i], select, [class*="select" i], [tabindex]'
-            ).first
-            pl_input = pl_field.locator('input[role="combobox"], input').first
-            selected_ok = False
-            clicked_dropdown = await _click_if_visible(pl_trigger, timeout_ms=2500, force=True)
-            if not clicked_dropdown:
-                clicked_dropdown = await _click_if_visible(pl_input, timeout_ms=1500, force=True)
-            if not clicked_dropdown:
-                fallback_dropdown = card_box.locator('[role="combobox"], select, input').first
-                clicked_dropdown = await _click_if_visible(
-                    fallback_dropdown, timeout_ms=1500, force=True
-                )
-            if clicked_dropdown:
-                await page.wait_for_timeout(350)
-                try:
-                    await pl_input.wait_for(state="visible", timeout=500)
-                    await _focus_combobox_and_type(page, pl_input, series_name)
-                    await page.wait_for_timeout(350)
-                except PlaywrightTimeoutError:
-                    pass
-                role_opt = (
+            selected_ok = await _click_if_visible(menu_opt, timeout_ms=1200, force=True)
+
+    if selected_ok:
+        pos = str(job.get("nucleus_playlist_position") or "Add to Bottom").strip()
+        if pos != "Add to Bottom":
+            pos_trigger = card_box.get_by_text("Add to Bottom", exact=False).first
+            if await _click_if_visible(pos_trigger, timeout_ms=1500, force=True):
+                pos_role = (
                     page.locator('[role="option"], [id*="-option-"]')
-                    .filter(has_text=re.compile(re.escape(series_name), re.I))
+                    .filter(has_text=re.compile(rf"^\s*{re.escape(pos)}\s*$", re.I))
                     .first
                 )
-                selected_ok = await _click_if_visible(role_opt, timeout_ms=2000, force=True)
-                if not selected_ok:
-                    opt = page.get_by_text(series_name, exact=False).last
-                    selected_ok = await _click_if_visible(opt, timeout_ms=1500, force=True)
+                if not await _click_if_visible(pos_role, timeout_ms=1500, force=True):
+                    pos_opt = (
+                        page.locator('[role="listbox"], [id*="-listbox"], [class*="menu" i]')
+                        .last.get_by_text(pos, exact=True)
+                        .last
+                    )
+                    await _click_if_visible(pos_opt, timeout_ms=1500, force=True)
+        await page.wait_for_timeout(450)
+        await _click_continue(page, selectors, timeout_ms, container=card_box)
+        try:
+            await playlist_heading.wait_for(state="hidden", timeout=6000)
+        except PlaywrightTimeoutError:
+            retry_btn = card_box.locator(
+                'button:has-text("Continue"):not([disabled])'
+            ).last
+            if await _click_if_visible(retry_btn, timeout_ms=2000, force=True):
+                await page.wait_for_timeout(1500)
+    else:
+        log_cb(
+            f"Playlist '{series_name}' not found on Nucleus; continuing without playlist..."
+        )
+        nope = page.get_by_text("Nope, all good right now", exact=False).first
+        await _click_if_visible(nope, timeout_ms=2000, force=True)
+        await page.wait_for_timeout(500)
+        cont = page.locator('button:has-text("Continue"):not([disabled]) >> visible=true').first
+        await _click_if_visible(cont, timeout_ms=1500, force=True)
 
-            if selected_ok:
-                pos = str(job.get("nucleus_playlist_position") or "Add to Bottom").strip()
-                if pos != "Add to Bottom":
-                    pos_trigger = card_box.get_by_text("Add to Bottom", exact=False).first
-                    if await _click_if_visible(pos_trigger, timeout_ms=1500, force=True):
-                        pos_role = (
-                            page.locator('[role="option"], [id*="-option-"]')
-                            .filter(has_text=re.compile(rf"^\s*{re.escape(pos)}\s*$", re.I))
-                            .first
-                        )
-                        if not await _click_if_visible(pos_role, timeout_ms=1500, force=True):
-                            pos_opt = page.get_by_text(pos, exact=True).last
-                            await _click_if_visible(pos_opt, timeout_ms=1500, force=True)
-                await page.wait_for_timeout(450)
-                await _click_continue(page, selectors, timeout_ms, container=card_box)
-                try:
-                    await playlist_heading.wait_for(state="hidden", timeout=6000)
-                except PlaywrightTimeoutError:
-                    retry_btn = card_box.locator(
-                        'button:has-text("Continue"):not([disabled])'
-                    ).last
-                    if await _click_if_visible(retry_btn, timeout_ms=2000, force=True):
-                        await page.wait_for_timeout(1500)
-            else:
-                log_cb(
-                    f"Playlist '{series_name}' not found on Nucleus; continuing without playlist..."
+
+async def _fill_wizard_steps_sequential(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
+    """Sequential wizard fallback when DOM evaluation is unavailable."""
+    await _step_wizard_title(page, job, selectors, timeout_ms, log_cb)
+    await _step_wizard_description(page, job, selectors, timeout_ms, log_cb)
+    await _step_wizard_speakers(page, job, selectors, timeout_ms, log_cb)
+    await _step_wizard_date_time(page, job, selectors, timeout_ms, log_cb)
+    await _step_wizard_privacy(page, job, selectors, timeout_ms, log_cb)
+    await _step_wizard_playlist(page, job, selectors, timeout_ms, log_cb)
+    await _finish_remaining_setup_steps(page, selectors, timeout_ms, log_cb)
+
+
+async def _fill_wizard_steps(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+    screenshot_dir: Path | None = None,
+    screenshots: list[str] | None = None,
+    settings: Settings | None = None,
+) -> None:
+    """Drive Nucleus Create Sermon & setup screens adaptively using live DOM screen reading."""
+    screen_handlers: dict[
+        str,
+        Callable[
+            [Page, dict[str, Any], dict[str, Any], int, Callable[[str], None]],
+            Any,
+        ],
+    ] = {
+        "title": _step_wizard_title,
+        "description": _step_wizard_description,
+        "speakers": _step_wizard_speakers,
+        "date_time": _step_wizard_date_time,
+        "privacy": _step_wizard_privacy,
+        "playlist": _step_wizard_playlist,
+    }
+    attempts: dict[str, int] = {}
+
+    for step_idx in range(14):
+        snapshot = await _read_screen_snapshot(page)
+        has_dom_data = any(
+            (
+                snapshot.get("headings"),
+                snapshot.get("buttons"),
+                snapshot.get("inputs"),
+                snapshot.get("body_snippet"),
+            )
+        )
+        if not has_dom_data and step_idx == 0:
+            await _fill_wizard_steps_sequential(page, job, selectors, timeout_ms, log_cb)
+            return
+
+        screen = _classify_nucleus_screen(snapshot)
+        if screen == "editor":
+            log_cb("Reached Nucleus Sermon Info & Media editor.")
+            return
+
+        if screen in screen_handlers:
+            attempts[screen] = attempts.get(screen, 0) + 1
+            if attempts[screen] == 1:
+                log_cb(f"Screen detected: {screen}")
+                await screen_handlers[screen](page, job, selectors, timeout_ms, log_cb)
+            elif attempts[screen] == 2:
+                await _log_screen_read(
+                    page,
+                    log_cb,
+                    prefix=f"Screen did not advance from '{screen}' — retrying...",
                 )
-                nope = page.get_by_text("Nope, all good right now", exact=False).first
-                await _click_if_visible(nope, timeout_ms=2000, force=True)
-                await page.wait_for_timeout(500)
-                cont = page.locator('button:has-text("Continue"):not([disabled]) >> visible=true').first
-                await _click_if_visible(cont, timeout_ms=1500, force=True)
-    except PlaywrightTimeoutError:
-        pass
+                if screenshot_dir is not None:
+                    try:
+                        shot_name = await _capture_screenshot(
+                            page, screenshot_dir, f"nucleus_stuck_{screen}.png"
+                        )
+                        if screenshots is not None and shot_name not in screenshots:
+                            screenshots.append(shot_name)
+                    except Exception:
+                        pass
+                recovered = await _try_vision_ai_recovery(
+                    page,
+                    f"Advance Nucleus wizard past the '{screen}' step",
+                    log_cb,
+                    settings=settings,
+                )
+                if not recovered:
+                    await screen_handlers[screen](page, job, selectors, timeout_ms, log_cb)
+                    cont = page.locator(
+                        'button:has-text("Continue"):not([disabled]) >> visible=true'
+                    ).first
+                    await _click_if_visible(cont, timeout_ms=1000, force=True)
+            else:
+                await _log_screen_read(
+                    page,
+                    log_cb,
+                    prefix=f"Still on '{screen}' after retries; continuing to remaining setup checks...",
+                )
+                break
+        else:
+            await _log_screen_read(
+                page,
+                log_cb,
+                prefix="Unexpected Nucleus screen encountered — inspecting...",
+            )
+            if screenshot_dir is not None:
+                try:
+                    shot_name = await _capture_screenshot(
+                        page, screenshot_dir, f"nucleus_unexpected_{step_idx}.png"
+                    )
+                    if screenshots is not None and shot_name not in screenshots:
+                        screenshots.append(shot_name)
+                except Exception:
+                    pass
+            recovered = await _try_vision_ai_recovery(
+                page,
+                f"Advance Nucleus setup wizard for sermon '{job.get('title', '')}' toward Sermon Info & Media editor",
+                log_cb,
+                settings=settings,
+            )
+            if not recovered:
+                prog_sel = (
+                    'button:has-text("Continue"):not([disabled]) >> visible=true, '
+                    'button:has-text("Finish"):not([disabled]) >> visible=true, '
+                    'button:has-text("Go to Sermon"):not([disabled]) >> visible=true, '
+                    'a:has-text("Skip") >> visible=true, button:has-text("Skip") >> visible=true'
+                )
+                prog_btn = await _find_first_locator(page, prog_sel, timeout_ms=1800)
+                if prog_btn is not None:
+                    try:
+                        await prog_btn.scroll_into_view_if_needed()
+                    except Exception:
+                        pass
+                    await prog_btn.click(force=True)
+                    await page.wait_for_timeout(1200)
+                else:
+                    break
+
+        await page.wait_for_timeout(400)
 
     await _finish_remaining_setup_steps(page, selectors, timeout_ms, log_cb)
+    if "/new" in str(getattr(page, "url", "") or "").lower():
+        _, final_kind = await _log_screen_read(
+            page, log_cb, prefix="Wizard still on /new:"
+        )
+        if final_kind != "editor":
+            raise RuntimeError("Nucleus wizard did not advance past Create Sermon (/new).")
 
 
 async def _finish_remaining_setup_steps(
@@ -1041,6 +1549,7 @@ async def _fill_scripture_rows(
         await scripture_card.wait_for(state="visible", timeout=5000)
     except PlaywrightTimeoutError:
         log_cb("Nucleus Scripture section not found; skipping scriptures.")
+        await _log_screen_read(page, log_cb, prefix="Scripture diagnostic:")
         return
 
     try:
@@ -1079,6 +1588,7 @@ async def _fill_scripture_rows(
                 )
             if not clicked_add:
                 log_cb("Could not click '+ Add Another' in Nucleus Scripture section.")
+                await _log_screen_read(page, log_cb, prefix="Scripture diagnostic:")
                 break
             try:
                 await (
@@ -1107,6 +1617,7 @@ async def _fill_scripture_rows(
         )
         if not ver_ok:
             log_cb(f"Could not select Scripture #{idx} version '{version}'.")
+            await _log_screen_read(page, log_cb, prefix="Scripture diagnostic:")
         await page.wait_for_timeout(350)
 
         book_ok = await _select_dropdown_option(
@@ -1114,12 +1625,14 @@ async def _fill_scripture_rows(
         )
         if not book_ok:
             log_cb(f"Could not select Scripture #{idx} book '{book}'.")
+            await _log_screen_read(page, log_cb, prefix="Scripture diagnostic:")
         await page.wait_for_timeout(250)
 
         # Chapter & Verse inputs in the newly added last row
         count = await num_inputs.count()
         if count < 2:
             log_cb(f"Scripture #{idx}: expected Chapter/Verse inputs, found {count}.")
+            await _log_screen_read(page, log_cb, prefix="Scripture diagnostic:")
             continue
 
         chap_loc = num_inputs.nth(count - 2)
@@ -1264,7 +1777,16 @@ async def publish_sermon(
             log_cb("Opening Nucleus Create Sermon wizard...")
             await _open_create_sermon(page, selectors, timeout_ms)
 
-            await _fill_wizard_steps(page, job, selectors, timeout_ms, log_cb)
+            await _fill_wizard_steps(
+                page,
+                job,
+                selectors,
+                timeout_ms,
+                log_cb,
+                screenshot_dir=screenshot_dir,
+                screenshots=screenshots,
+                settings=cfg,
+            )
 
             # Main "Sermon Info & Media" editor
             editor_ready = page.get_by_text("Media Sources", exact=False).first
@@ -1349,6 +1871,10 @@ async def publish_sermon(
                 "screenshots": screenshots,
             }
         except Exception as exc:
+            try:
+                await _log_screen_read(page, log_cb, prefix="Failure screen context:")
+            except Exception:
+                pass
             err_shot = await _capture_screenshot(page, screenshot_dir, "nucleus_error.png")
             screenshots.append(err_shot)
             raise RuntimeError(

@@ -370,6 +370,9 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
     nuc_pos = plain("nucleus_default_playlist_position", "Add to Bottom").strip()
     if nuc_pos not in ("Add to Bottom", "Add to Top"):
         nuc_pos = "Add to Bottom"
+    ai_provider = plain("ai_vision_provider", "ollama").strip().lower()
+    if ai_provider not in ("ollama", "openai_compat"):
+        ai_provider = "ollama"
 
     return {
         "church_name": plain("church_name", DEFAULT_CHURCH_NAME),
@@ -385,6 +388,13 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
         "nucleus_include_in_podcast_default": (
             plain("nucleus_include_in_podcast_default", "true").strip().lower() != "false"
         ),
+        "ai_vision_enabled": (
+            plain("ai_vision_enabled", "false").strip().lower() == "true"
+        ),
+        "ai_vision_provider": ai_provider,
+        "ai_vision_base_url": plain("ai_vision_base_url", ""),
+        "ai_vision_model": plain("ai_vision_model", "qwen2.5vl:7b") or "qwen2.5vl:7b",
+        "has_ai_vision_api_key": has_secret("ai_vision_api_key"),
         "youtube_client_id": plain("youtube_client_id", ""),
         "has_youtube_client_secret": has_secret("youtube_client_secret"),
         "has_youtube_token": has_secret("youtube_token_json"),

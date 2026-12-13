@@ -39,10 +39,10 @@ DEFAULT_NUCLEUS_SELECTORS: dict[str, Any] = {
     "description_input": '[contenteditable="true"], textarea[name*="description" i], textarea[placeholder*="description" i], textarea',
     "scripture_input": 'input[name*="scripture" i], input[placeholder*="scripture" i], input[name*="passage" i]',
     "youtube_url_input": 'input[placeholder*="vimeo" i], input[placeholder*="youtube" i], input[name*="video" i]',
-    "add_image_button": 'button:has-text("+ Add Image"), button:has-text("Add Image")',
-    "add_audio_button": 'button:has-text("+ Add Audio"), button:has-text("Add Audio")',
+    "add_image_button": 'button:has-text("+ Add Image"), label:has-text("+ Add Image"), button:has-text("Add Image"), label:has-text("Add Image"), :text-is("+ Add Image")',
+    "add_audio_button": 'button:has-text("+ Add Audio"), label:has-text("+ Add Audio"), button:has-text("Add Audio"), label:has-text("Add Audio"), :text-is("+ Add Audio")',
     "audio_file_input": 'input[type="file"][accept*="audio" i], input[type="file"][accept*="m4a" i], input[type="file"][accept*="mp3" i], input[type="file"]:not([accept*="image" i])',
-    "thumbnail_file_input": 'input[type="file"][accept*="image" i]',
+    "thumbnail_file_input": 'input[type="file"][accept*="image" i], input[type="file"][accept*="jpg" i], input[type="file"][accept*="jpeg" i], input[type="file"][accept*="png" i]',
     "publish_button": 'button:has-text("Publish")',
     "publish_confirm_button": 'button:has-text("Yes! Publish now"), button:has-text("Publish Now"), button:has-text("Confirm")',
     "step_timeout_ms": 20000,
@@ -446,14 +446,32 @@ async def _wait_for_upload_and_settle(
         await page.wait_for_timeout(1000)
 
 
-async def _click_continue(page: Page, selectors: dict[str, Any], timeout_ms: int) -> None:
-    btn = await _find_first_locator(
-        page, str(selectors.get("continue_button", 'button:has-text("Continue")')), timeout_ms
-    )
+async def _click_continue(
+    page: Page,
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    container: Locator | None = None,
+) -> None:
+    await page.wait_for_timeout(350)
+    scope: Page | Locator = container if container is not None else page
+    btn = None
+    enabled_loc = scope.locator('button:has-text("Continue"):not([disabled]) >> visible=true')
+    candidate = enabled_loc.first if container is not None else enabled_loc.last
+    try:
+        await candidate.wait_for(state="visible", timeout=min(4000, timeout_ms))
+        btn = candidate
+    except PlaywrightTimeoutError:
+        btn = await _find_first_locator(
+            scope, str(selectors.get("continue_button", 'button:has-text("Continue")')), timeout_ms
+        )
     if btn is None:
         raise RuntimeError("Could not find Continue button on Nucleus wizard step.")
-    await btn.click()
-    await page.wait_for_timeout(800)
+    await btn.scroll_into_view_if_needed()
+    try:
+        await btn.click(timeout=4000)
+    except PlaywrightTimeoutError:
+        await btn.click(force=True, timeout=4000)
+    await page.wait_for_timeout(1000)
 
 
 async def _click_if_visible(
@@ -753,18 +771,83 @@ async def _fill_wizard_steps(
                         if not await _click_if_visible(pos_role, timeout_ms=1500, force=True):
                             pos_opt = page.get_by_text(pos, exact=True).last
                             await _click_if_visible(pos_opt, timeout_ms=1500, force=True)
-                await _click_continue(page, selectors, timeout_ms)
+                await page.wait_for_timeout(450)
+                await _click_continue(page, selectors, timeout_ms, container=card_box)
+                try:
+                    await playlist_heading.wait_for(state="hidden", timeout=6000)
+                except PlaywrightTimeoutError:
+                    retry_btn = card_box.locator(
+                        'button:has-text("Continue"):not([disabled])'
+                    ).last
+                    if await _click_if_visible(retry_btn, timeout_ms=2000, force=True):
+                        await page.wait_for_timeout(1500)
             else:
                 log_cb(
                     f"Playlist '{series_name}' not found on Nucleus; continuing without playlist..."
                 )
                 nope = page.get_by_text("Nope, all good right now", exact=False).first
-                await _click_if_visible(nope, timeout_ms=2000)
+                await _click_if_visible(nope, timeout_ms=2000, force=True)
                 await page.wait_for_timeout(500)
-                cont = page.locator('button:has-text("Continue"):visible').first
-                await _click_if_visible(cont, timeout_ms=1500)
+                cont = page.locator('button:has-text("Continue"):not([disabled]) >> visible=true').first
+                await _click_if_visible(cont, timeout_ms=1500, force=True)
     except PlaywrightTimeoutError:
         pass
+
+    await _finish_remaining_setup_steps(page, selectors, timeout_ms, log_cb)
+
+
+async def _finish_remaining_setup_steps(
+    page: Page,
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
+    """Click through any remaining /setup wizard steps until Sermon Info & Media loads."""
+    del selectors, timeout_ms
+    for _ in range(4):
+        media_heading = page.get_by_text("Media Sources", exact=False).first
+        try:
+            await media_heading.wait_for(state="visible", timeout=2500)
+            return
+        except PlaywrightTimeoutError:
+            pass
+        if "/setup" not in page.url.lower():
+            return
+
+        heading_text = ""
+        try:
+            h_loc = page.locator("h1, h2").first
+            if await h_loc.is_visible():
+                heading_text = (await h_loc.inner_text()).strip()
+        except Exception:
+            pass
+        log_cb(
+            f"Completing Nucleus setup step{f': {heading_text}' if heading_text else ''}..."
+        )
+
+        action_sel = (
+            'button:has-text("Continue"):not([disabled]) >> visible=true, '
+            'button:has-text("Finish"):not([disabled]) >> visible=true, '
+            'button:has-text("Go to Sermon"):not([disabled]) >> visible=true, '
+            'a:has-text("Skip") >> visible=true, button:has-text("Skip") >> visible=true'
+        )
+        btn = None
+        for part in _split_selectors(action_sel):
+            cand = page.locator(part).last
+            try:
+                await cand.wait_for(state="visible", timeout=1500)
+                btn = cand
+                break
+            except PlaywrightTimeoutError:
+                continue
+        if btn is None:
+            break
+        try:
+            await btn.scroll_into_view_if_needed()
+        except Exception:
+            pass
+        await btn.click(force=True)
+        await page.wait_for_timeout(1500)
 
 
 async def _upload_via_button_or_input(
@@ -777,8 +860,9 @@ async def _upload_via_button_or_input(
     btn = await _find_first_locator(page, button_selector, timeout_ms=4000)
     if btn is not None:
         try:
+            await btn.scroll_into_view_if_needed()
             async with page.expect_file_chooser(timeout=5000) as fc_info:
-                await btn.click()
+                await btn.click(force=True)
             chooser = await fc_info.value
             await chooser.set_files(str(file_path))
             return
@@ -786,6 +870,16 @@ async def _upload_via_button_or_input(
             pass
 
     file_loc = await _find_first_locator(page, input_selector, timeout_ms, visible_only=False)
+    if file_loc is None:
+        ext_fallback = (
+            'input[type="file"][accept*="image" i], input[type="file"][accept*="jpg" i], '
+            'input[type="file"][accept*="jpeg" i], input[type="file"][accept*="png" i]'
+            if "image" in input_selector.lower()
+            else 'input[type="file"][accept*="audio" i], input[type="file"][accept*="m4a" i], input[type="file"][accept*="mp3" i]'
+        )
+        file_loc = await _find_first_locator(
+            page, ext_fallback, timeout_ms=3000, visible_only=False
+        )
     if file_loc is None:
         raise RuntimeError(f"File input not found ({input_selector})")
     await file_loc.set_input_files(str(file_path))
@@ -1004,7 +1098,10 @@ async def publish_sermon(
             try:
                 await editor_ready.wait_for(state="visible", timeout=timeout_ms)
             except PlaywrightTimeoutError:
-                pass
+                if "/setup" in page.url.lower():
+                    raise RuntimeError(
+                        "Nucleus wizard did not finish /setup to reach Sermon Info & Media."
+                    )
 
             if thumbnail_path and thumbnail_path.is_file():
                 log_cb(f"Uploading thumbnail ({thumbnail_path.name}) to Nucleus...")

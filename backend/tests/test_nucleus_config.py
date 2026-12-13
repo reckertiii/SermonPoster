@@ -414,3 +414,83 @@ async def test_nucleus_react_select_speaker_focuses_without_unforced_click():
     assert typed == ["Kristy Harrison", "Katie Stevens"]
     assert ("focus", "combobox") in events
     assert ("click", "option:force=True") in events
+
+
+async def test_nucleus_finish_remaining_setup_steps_advances_to_editor():
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    clicked: list[str] = []
+
+    class SetupLocator:
+        def __init__(self, fake_page, kind: str, selector: str):
+            self._page = fake_page
+            self._kind = kind
+            self._selector = selector
+
+        @property
+        def first(self):
+            return self
+
+        @property
+        def last(self):
+            return self
+
+        async def is_visible(self) -> bool:
+            return self._kind == "heading" and self._page.step < 2
+
+        async def inner_text(self) -> str:
+            return "Final Setup" if self._page.step == 0 else "One Last Step"
+
+        async def scroll_into_view_if_needed(self):
+            return None
+
+        async def wait_for(self, state="visible", timeout=0):
+            if self._kind == "media":
+                if self._page.step >= 2:
+                    return None
+                raise PlaywrightTimeoutError("still in setup")
+            if self._kind == "action":
+                sel = self._selector.lower()
+                if self._page.step == 0 and '"continue"' in sel:
+                    return None
+                if self._page.step == 1 and '"finish"' in sel:
+                    return None
+                raise PlaywrightTimeoutError("not matching current action")
+            raise PlaywrightTimeoutError("hidden")
+
+        async def click(self, force=False):
+            clicked.append(f"{self._page.step}:{self._selector}:force={force}")
+            self._page.step += 1
+            if self._page.step >= 2:
+                self._page.url = "https://app.nucleus.church/c/3421bec5/sermons/sermons/sermon_123"
+
+    class SetupPage:
+        def __init__(self):
+            self.step = 0
+            self.url = "https://app.nucleus.church/c/3421bec5/sermons/sermons/sermon_123/setup"
+
+        async def wait_for_timeout(self, ms):
+            return None
+
+        def get_by_text(self, text, exact=False):
+            return SetupLocator(self, "media", str(text))
+
+        def locator(self, selector: str):
+            if selector == "h1, h2":
+                return SetupLocator(self, "heading", selector)
+            return SetupLocator(self, "action", selector)
+
+    fake_page = SetupPage()
+    logs: list[str] = []
+    await nucleus._finish_remaining_setup_steps(
+        fake_page, dict(nucleus.DEFAULT_NUCLEUS_SELECTORS), 5000, logs.append
+    )
+    assert fake_page.step == 2
+    assert "/setup" not in fake_page.url
+    assert len(clicked) == 2
+
+    # Already on editor -> returns immediately with no extra clicks
+    await nucleus._finish_remaining_setup_steps(
+        fake_page, dict(nucleus.DEFAULT_NUCLEUS_SELECTORS), 5000, logs.append
+    )
+    assert len(clicked) == 2

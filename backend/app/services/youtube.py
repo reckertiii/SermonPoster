@@ -146,7 +146,7 @@ def get_auth_url(
     auth_url, _state = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
-        prompt="consent",
+        prompt="select_account consent",
         state=state_token,
     )
     return auth_url, resolved_redirect

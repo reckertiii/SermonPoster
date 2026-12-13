@@ -177,6 +177,7 @@ def test_youtube_oauth_pkce_verifier_persisted_and_full_url_pasted(app_env, monk
     auth_url = auth_res.json()["auth_url"]
     qs = parse_qs(urlparse(auth_url).query)
     assert qs["code_challenge_method"] == ["S256"]
+    assert qs["prompt"] == ["select_account consent"]
 
     pending = json.loads(get_setting("youtube_pending_oauth_json", settings))
     verifier = pending["code_verifier"]

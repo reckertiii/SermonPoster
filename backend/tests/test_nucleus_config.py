@@ -236,3 +236,102 @@ def test_youtube_oauth_private_lan_ip_defaults_to_localhost(app_env):
         youtube_service._default_redirect_uri("https://sermons.gracecny.com/", settings)
         == "https://sermons.gracecny.com/api/youtube/callback"
     )
+
+
+async def test_nucleus_login_switches_from_signup_and_handles_two_step(app_env):
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    settings = app_env["settings"]
+    events: list[tuple[str, str]] = []
+
+    class FakeLocator:
+        def __init__(self, fake_page, matcher, excludes_nucleus_1=False):
+            self._page = fake_page
+            self._matcher = matcher
+            self._excludes_n1 = excludes_nucleus_1
+
+        @property
+        def first(self):
+            return self
+
+        @property
+        def last(self):
+            return self
+
+        def filter(self, has_not_text=None, **_kwargs):
+            return FakeLocator(self._page, self._matcher, excludes_nucleus_1=bool(has_not_text))
+
+        def _is_visible(self) -> bool:
+            st = self._page.stage
+            m = self._matcher.lower()
+            if "already have an account" in m or "let'?s sign up" in m:
+                return st == "signup"
+            if ("sign in" in m or "log in" in m) and "submit" not in m:
+                return st in ("signup", "password")
+            if "sign in" in m or "log in" in m:
+                return st in ("signup", "password")
+            if 'type="email"' in m or 'name="email"' in m or "email" in m:
+                return st in ("signup", "email")
+            if 'type="password"' in m or 'name="password"' in m or "password" in m:
+                return st == "password"
+            if "continue" in m or "submit" in m:
+                return st == "email"
+            return False
+
+        async def wait_for(self, state="visible", timeout=0):
+            if not self._is_visible():
+                raise PlaywrightTimeoutError(f"Not visible in stage {self._page.stage}: {self._matcher}")
+
+        async def fill(self, value: str):
+            events.append(("fill", f"{self._page.stage}:{value}"))
+
+        async def press(self, key: str):
+            events.append(("press", f"{self._page.stage}:{key}"))
+
+        async def click(self):
+            events.append(("click", f"{self._page.stage}:{self._matcher}"))
+            if self._page.stage == "signup":
+                self._page.stage = "email"
+                self._page.url = "https://app.nucleus.church/accounts/sign-in"
+            elif self._page.stage == "email":
+                self._page.stage = "password"
+            elif self._page.stage == "password":
+                self._page.stage = "dashboard"
+                self._page.url = "https://app.nucleus.church/c/3421bec5/sermons/sermons"
+
+    class FakePage:
+        def __init__(self):
+            self.stage = "signup"
+            self.url = "https://app.nucleus.church/accounts/sign-up"
+
+        async def goto(self, url, wait_until="domcontentloaded", timeout=10000):
+            events.append(("goto", url))
+
+        async def wait_for_timeout(self, ms):
+            return None
+
+        def get_by_text(self, pattern, exact=False):
+            text = pattern.pattern if hasattr(pattern, "pattern") else str(pattern)
+            return FakeLocator(self, text)
+
+        def locator(self, selector: str):
+            return FakeLocator(self, selector)
+
+    selectors = dict(nucleus.DEFAULT_NUCLEUS_SELECTORS)
+    selectors["post_login_wait_ms"] = 0
+    fake_page = FakePage()
+
+    await nucleus._login_nucleus(
+        fake_page,
+        selectors,
+        "mharrison@gcfcortland.org",
+        "secret-pass",
+        5000,
+        settings,
+    )
+
+    assert fake_page.stage == "dashboard"
+    assert fake_page.url == "https://app.nucleus.church/c/3421bec5/sermons/sermons"
+    assert events[1][0] == "click"  # switched off signup first
+    assert ("fill", "email:mharrison@gcfcortland.org") in events
+    assert ("fill", "password:secret-pass") in events

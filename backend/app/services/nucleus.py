@@ -20,7 +20,7 @@ DEFAULT_NUCLEUS_SELECTORS: dict[str, Any] = {
     "sermons_url": "https://app.nucleus.church/sermons",
     "email_input": 'input[type="email"], input[name="email"], input[placeholder*="email" i]',
     "password_input": 'input[type="password"], input[name="password"]',
-    "login_submit": 'button[type="submit"], button:has-text("Log in"), button:has-text("Sign in")',
+    "login_submit": 'button[type="submit"], button:has-text("Sign In"), button:has-text("Sign in"), button:has-text("Log in"), button:has-text("Continue")',
     "post_login_wait_ms": 4000,
     "sermons_nav_link": 'a[href*="sermon" i], a:has-text("Sermons")',
     "create_sermon_button": 'button:has-text("Create Sermon"), a:has-text("Create Sermon"), button:has-text("New Sermon"), button:has-text("Add Sermon")',
@@ -174,29 +174,79 @@ async def _login_nucleus(
 ) -> None:
     login_url = _resolve_login_url(selectors, cfg)
     await page.goto(login_url, wait_until="domcontentloaded", timeout=timeout_ms)
+    await page.wait_for_timeout(1200)
+
+    # Nucleus may open on the "Let's sign up!" page with "Already have an account? Sign In"
+    signup_marker = page.get_by_text(
+        re.compile(r"Already have an account|Let'?s sign up", re.I), exact=False
+    ).first
+    try:
+        await signup_marker.wait_for(state="visible", timeout=2000)
+        sign_in_switch = (
+            page.locator(
+                'a:has-text("Sign In"), button:has-text("Sign In"), [role="button"]:has-text("Sign In"), '
+                'a:has-text("Sign in"), button:has-text("Sign in"), '
+                'a:has-text("Log in"), button:has-text("Log in")'
+            )
+            .filter(has_not_text=re.compile(r"Nucleus\s*1", re.I))
+            .last
+        )
+        switched = await _click_if_visible(sign_in_switch, timeout_ms=2500)
+        if not switched:
+            switched = await _click_if_visible(
+                page.get_by_text("Sign In", exact=True).last, timeout_ms=1500
+            )
+        if switched:
+            await page.wait_for_timeout(1500)
+    except PlaywrightTimeoutError:
+        pass
 
     email_loc = await _find_first_locator(page, str(selectors["email_input"]), timeout_ms)
     if email_loc is None:
         raise RuntimeError(f"Could not locate Nucleus email input ({selectors['email_input']})")
     await email_loc.fill(email)
 
-    pass_loc = await _find_first_locator(page, str(selectors["password_input"]), timeout_ms)
+    # Support both single-page login (email+password) and 2-step login (email -> Continue -> password)
+    pass_loc = await _find_first_locator(
+        page, str(selectors["password_input"]), timeout_ms=2500
+    )
+    if pass_loc is None:
+        cont_btn = await _find_first_locator(
+            page,
+            'button:has-text("Continue"), button:has-text("Next"), button[type="submit"]',
+            timeout_ms=3000,
+        )
+        if cont_btn is not None:
+            await cont_btn.click()
+        else:
+            await email_loc.press("Enter")
+        await page.wait_for_timeout(1200)
+        pass_loc = await _find_first_locator(
+            page, str(selectors["password_input"]), timeout_ms
+        )
+
     if pass_loc is None:
         raise RuntimeError(f"Could not locate Nucleus password input ({selectors['password_input']})")
     await pass_loc.fill(password)
 
-    submit_loc = await _find_first_locator(page, str(selectors["login_submit"]), timeout_ms)
+    submit_loc = await _find_first_locator(page, str(selectors["login_submit"]), timeout_ms=4000)
     if submit_loc is None:
-        raise RuntimeError(f"Could not locate Nucleus login submit button ({selectors['login_submit']})")
-    await submit_loc.click()
+        submit_loc = await _find_first_locator(
+            page, 'button:has-text("Continue"), button[type="submit"]', timeout_ms=2500
+        )
+    if submit_loc is not None:
+        await submit_loc.click()
+    else:
+        await pass_loc.press("Enter")
     await page.wait_for_timeout(int(selectors.get("post_login_wait_ms", 4000)))
 
-    # Check if still on login page with visible password input
-    if any(tok in page.url.lower() for tok in ("login", "sign-in", "signin")):
+    # Check if still on login/sign-up page with visible password input or sign-up form
+    if any(tok in page.url.lower() for tok in ("login", "sign-in", "signin", "sign-up", "signup")):
         still_login = await _find_first_locator(
             page, str(selectors["password_input"]), timeout_ms=2000
         )
-        if still_login is not None:
+        still_signup = await _click_if_visible(signup_marker, timeout_ms=500)
+        if still_login is not None or still_signup:
             raise RuntimeError(
                 "Nucleus login did not leave the login page. Check email/password or 2FA settings."
             )

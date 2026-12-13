@@ -102,6 +102,7 @@ DEFAULT_SETTINGS_VALUES: dict[str, tuple[str, bool]] = {
     "youtube_client_id": ("", False),
     "youtube_client_secret": ("", True),
     "youtube_token_json": ("", True),
+    "youtube_pending_oauth_json": ("", True),
     "incoming_dir": ("", False),
     "archive_dir": ("", False),
     "incoming_storage_type": ("local", False),

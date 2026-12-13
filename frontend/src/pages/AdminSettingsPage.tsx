@@ -308,7 +308,9 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
       const res = await api.getYouTubeAuthUrl(customRedirect)
       setUsedRedirectUri(res.redirect_uri)
       window.open(res.auth_url, '_blank', 'noopener')
-      notify('Opened Google sign-in tab. Complete consent or paste the code below if using localhost.')
+      notify(
+        'Opened Google sign-in tab. If redirected to localhost, copy the entire address bar URL and paste it below, then click Verify Code.',
+      )
     } catch (err) {
       fail(err)
     }
@@ -1714,7 +1716,7 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
               type="text"
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
-              placeholder="Optional: paste Google OAuth authorization code here (from ?code=...)"
+              placeholder="Paste the full http://localhost/?... redirect URL (or just the code= value) here"
               className="flex-1 rounded-lg border border-stone-300 px-3 py-2 text-xs focus:border-amber-500 focus:outline-none"
             />
             <button

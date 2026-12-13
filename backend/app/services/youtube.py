@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import mimetypes
+import secrets
 import ssl
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs, unquote, urlparse
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -50,13 +53,40 @@ def _client_config(settings: Settings | None = None) -> dict[str, Any]:
     }
 
 
+def _is_private_ip_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").strip()
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return not ip.is_loopback and (ip.is_private or ip.is_link_local)
+
+
 def _default_redirect_uri(request_base_url: str = "", settings: Settings | None = None) -> str:
     cfg = settings or get_settings()
     if cfg.public_base_url.strip():
         return f"{cfg.public_base_url.rstrip('/')}/api/youtube/callback"
     if request_base_url.strip():
+        if _is_private_ip_url(request_base_url):
+            return "http://localhost"
         return f"{request_base_url.rstrip('/')}/api/youtube/callback"
     return "http://localhost"
+
+
+def extract_oauth_code_and_state(raw_input: str) -> tuple[str, str | None]:
+    """Accept a raw OAuth code, URL-encoded code, query string, or full redirect URL."""
+    clean = (raw_input or "").strip()
+    if not clean:
+        return "", None
+    if "code=" in clean:
+        query = urlparse(clean).query if "://" in clean else clean.lstrip("?")
+        params = parse_qs(query, keep_blank_values=False)
+        code_val = (params.get("code") or [""])[0].strip()
+        state_val = (params.get("state") or [None])[0]
+        return code_val, (state_val.strip() if isinstance(state_val, str) and state_val.strip() else None)
+    return unquote(clean), None
 
 
 def create_oauth_state(redirect_uri: str, settings: Settings | None = None) -> str:
@@ -87,17 +117,32 @@ def get_auth_url(
     request_base_url: str = "",
     settings: Settings | None = None,
 ) -> tuple[str, str]:
-    """Generate Google OAuth authorization URL and the redirect URI used."""
+    """Generate Google OAuth authorization URL and persist the PKCE code_verifier."""
     cfg = settings or get_settings()
     resolved_redirect = (redirect_uri or "").strip() or _default_redirect_uri(
         request_base_url, cfg
     )
+    code_verifier = secrets.token_urlsafe(64)
     flow = Flow.from_client_config(
         _client_config(cfg),
         scopes=YOUTUBE_SCOPES,
         redirect_uri=resolved_redirect,
+        code_verifier=code_verifier,
+        autogenerate_code_verifier=False,
     )
     state_token = create_oauth_state(resolved_redirect, cfg)
+    set_setting(
+        "youtube_pending_oauth_json",
+        json.dumps(
+            {
+                "code_verifier": code_verifier,
+                "redirect_uri": resolved_redirect,
+                "created_at": int(time.time()),
+            }
+        ),
+        is_encrypted=True,
+        settings=cfg,
+    )
     auth_url, _state = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
@@ -113,23 +158,55 @@ def exchange_code_for_token(
     request_base_url: str = "",
     settings: Settings | None = None,
 ) -> None:
-    """Exchange an authorization code for OAuth tokens and store them encrypted."""
+    """Exchange an authorization code (or pasted redirect URL) for OAuth tokens."""
     cfg = settings or get_settings()
-    resolved_redirect = (redirect_uri or "").strip() or _default_redirect_uri(
-        request_base_url, cfg
+    clean_code, embedded_state = extract_oauth_code_and_state(code)
+    if not clean_code:
+        raise ValueError("Missing authorization code.")
+
+    pending: dict[str, Any] = {}
+    raw_pending = get_setting("youtube_pending_oauth_json", cfg).strip()
+    if raw_pending:
+        try:
+            loaded = json.loads(raw_pending)
+            if isinstance(loaded, dict):
+                pending = loaded
+        except ValueError:
+            pending = {}
+
+    state_redirect = ""
+    if embedded_state:
+        verified = verify_oauth_state(embedded_state, cfg)
+        if verified:
+            state_redirect = str(verified.get("redirect_uri") or "").strip()
+
+    resolved_redirect = (
+        (redirect_uri or "").strip()
+        or state_redirect
+        or str(pending.get("redirect_uri") or "").strip()
+        or _default_redirect_uri(request_base_url, cfg)
     )
+    saved_verifier = str(pending.get("code_verifier") or "").strip() or None
+
     flow = Flow.from_client_config(
         _client_config(cfg),
         scopes=YOUTUBE_SCOPES,
         redirect_uri=resolved_redirect,
+        code_verifier=saved_verifier,
+        autogenerate_code_verifier=False,
     )
-    flow.fetch_token(code=code.strip())
+    fetch_kwargs: dict[str, Any] = {"code": clean_code}
+    if saved_verifier:
+        fetch_kwargs["code_verifier"] = saved_verifier
+    flow.fetch_token(**fetch_kwargs)
     creds = flow.credentials
     set_setting("youtube_token_json", creds.to_json(), is_encrypted=True, settings=cfg)
+    set_setting("youtube_pending_oauth_json", "", is_encrypted=True, settings=cfg)
 
 
 def disconnect_youtube(settings: Settings | None = None) -> None:
     set_setting("youtube_token_json", "", is_encrypted=True, settings=settings)
+    set_setting("youtube_pending_oauth_json", "", is_encrypted=True, settings=settings)
 
 
 def get_credentials(settings: Settings | None = None) -> Credentials:

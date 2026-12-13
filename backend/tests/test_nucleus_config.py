@@ -288,7 +288,7 @@ async def test_nucleus_login_switches_from_signup_and_handles_two_step(app_env):
         async def press(self, key: str):
             events.append(("press", f"{self._page.stage}:{key}"))
 
-        async def click(self):
+        async def click(self, **_kwargs):
             events.append(("click", f"{self._page.stage}:{self._matcher}"))
             if self._page.stage == "signup":
                 self._page.stage = "email"
@@ -335,3 +335,82 @@ async def test_nucleus_login_switches_from_signup_and_handles_two_step(app_env):
     assert events[1][0] == "click"  # switched off signup first
     assert ("fill", "email:mharrison@gcfcortland.org") in events
     assert ("fill", "password:secret-pass") in events
+
+
+async def test_nucleus_react_select_speaker_focuses_without_unforced_click():
+    events: list[tuple[str, str]] = []
+    typed: list[str] = []
+
+    class ComboboxLocator:
+        def __init__(self, kind: str, pattern: str = ""):
+            self.kind = kind
+            self.pattern = pattern
+
+        @property
+        def first(self):
+            return self
+
+        @property
+        def last(self):
+            return self
+
+        def filter(self, **_kwargs):
+            return self
+
+        async def wait_for(self, state="visible", timeout=0):
+            return None
+
+        async def click(self, timeout=0, force=False):
+            if self.kind == "combobox" and not force:
+                raise AssertionError("placeholder div intercepts pointer events on unforced click")
+            events.append(("click", f"{self.kind}:force={force}"))
+
+        async def focus(self):
+            events.append(("focus", self.kind))
+
+        async def fill(self, val: str, force=False):
+            if self.kind == "combobox" and not force:
+                raise AssertionError("fill without force should not be needed on combobox")
+            events.append(("fill", f"{self.kind}:{val}:force={force}"))
+
+    class FakeKeyboard:
+        async def type(self, text: str, delay=0):
+            typed.append(text)
+
+        async def press(self, key: str):
+            events.append(("press", key))
+
+    class FakePage:
+        def __init__(self):
+            self.keyboard = FakeKeyboard()
+
+        async def wait_for_timeout(self, ms):
+            return None
+
+        def get_by_text(self, text, exact=False):
+            return ComboboxLocator("text", str(text))
+
+        def locator(self, selector: str):
+            sel = selector.lower()
+            if '[role="option"]' in sel or "option" in sel:
+                return ComboboxLocator("option", selector)
+            if "placeholder" in sel and "speaker" in sel and "combobox" not in sel:
+                return ComboboxLocator("trigger", selector)
+            return ComboboxLocator("combobox", selector)
+
+    selectors = {
+        "speaker_trigger": 'input[placeholder*="Choose existing speaker" i]',
+        "speaker_search_input": 'input[role="combobox"]',
+    }
+    logs: list[str] = []
+    await nucleus._fill_nucleus_speakers(
+        FakePage(),
+        ["Kristy Harrison", "Katie Stevens"],
+        selectors,
+        5000,
+        logs.append,
+    )
+
+    assert typed == ["Kristy Harrison", "Katie Stevens"]
+    assert ("focus", "combobox") in events
+    assert ("click", "option:force=True") in events

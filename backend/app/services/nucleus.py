@@ -456,13 +456,31 @@ async def _click_continue(page: Page, selectors: dict[str, Any], timeout_ms: int
     await page.wait_for_timeout(800)
 
 
-async def _click_if_visible(loc: Locator, timeout_ms: int = 2000) -> bool:
+async def _click_if_visible(
+    loc: Locator, timeout_ms: int = 2000, force: bool = False
+) -> bool:
     try:
         await loc.wait_for(state="visible", timeout=timeout_ms)
-        await loc.click()
+        await loc.click(timeout=max(timeout_ms, 2500), force=force)
         return True
     except PlaywrightTimeoutError:
         return False
+
+
+async def _focus_combobox_and_type(
+    page: Page, input_loc: Locator | None, text: str
+) -> None:
+    """Focus a react-select combobox input without hanging on placeholder pointer interception."""
+    if input_loc is not None:
+        try:
+            await input_loc.focus()
+        except Exception:
+            await _click_if_visible(input_loc, timeout_ms=2000, force=True)
+        try:
+            await input_loc.fill("", force=True)
+        except Exception:
+            pass
+    await page.keyboard.type(text, delay=20)
 
 
 async def _fill_nucleus_speakers(
@@ -482,7 +500,10 @@ async def _fill_nucleus_speakers(
         trigger = page.get_by_text("Choose existing speaker", exact=False).first
         await trigger.wait_for(state="visible", timeout=timeout_ms)
 
-    await trigger.click()
+    try:
+        await trigger.click(timeout=3000)
+    except PlaywrightTimeoutError:
+        await trigger.click(force=True, timeout=3000)
     await page.wait_for_timeout(300)
 
     input_loc = await _find_first_locator(
@@ -493,20 +514,17 @@ async def _fill_nucleus_speakers(
 
     for name in speaker_names:
         log_cb(f"Adding Nucleus speaker '{name}'...")
-        if input_loc is not None:
-            await input_loc.click()
-            await input_loc.fill("")
-            await page.keyboard.type(name, delay=20)
-        else:
-            await page.keyboard.type(name, delay=20)
+        await _focus_combobox_and_type(page, input_loc, name)
         await page.wait_for_timeout(450)
 
         option = (
-            page.locator('[role="option"], [role="listbox"] > *, [class*="option" i]')
+            page.locator(
+                '[role="option"], [id*="-option-"], [role="listbox"] > *, [class*="option" i]'
+            )
             .filter(has_text=re.compile(rf"^\s*{re.escape(name)}\s*$", re.I))
             .first
         )
-        clicked = await _click_if_visible(option, timeout_ms=1000)
+        clicked = await _click_if_visible(option, timeout_ms=1200, force=True)
         if not clicked:
             await page.keyboard.press("Enter")
         await page.wait_for_timeout(350)
@@ -519,33 +537,57 @@ async def _select_dropdown_option(
     desired_value: str,
     match_prefix_colon: bool = False,
 ) -> bool:
-    """Open a custom dropdown inside container and select an option matching desired_value."""
+    """Open a custom or react-select dropdown inside container and select desired_value."""
     trigger = container.locator(
         f'button:has-text("{placeholder_or_label}"), [role="combobox"]:has-text("{placeholder_or_label}"), :text("{placeholder_or_label}")'
     ).first
-    if not await _click_if_visible(trigger, timeout_ms=3000):
+    if not await _click_if_visible(trigger, timeout_ms=3000, force=True):
         return False
-    await page.wait_for_timeout(400)
+    await page.wait_for_timeout(350)
 
     search_input = page.locator(
         'input[placeholder*="search" i]:visible, input[type="search"]:visible'
     ).first
-    if await _click_if_visible(search_input, timeout_ms=500):
+    if await _click_if_visible(search_input, timeout_ms=400, force=True):
         await search_input.fill(desired_value)
+        await page.wait_for_timeout(300)
+    else:
+        combo = container.locator(
+            'input[role="combobox"]:visible, input[aria-expanded="true"]:visible'
+        ).last
+        try:
+            await combo.wait_for(state="visible", timeout=500)
+            await combo.focus()
+        except PlaywrightTimeoutError:
+            pass
+        await page.keyboard.type(desired_value, delay=15)
         await page.wait_for_timeout(350)
 
+    opt_sel = '[role="option"], [id*="-option-"]'
     if match_prefix_colon:
         pattern = re.compile(rf"^\s*{re.escape(desired_value)}\s*:", re.I)
-        opt = page.locator("div, li, button, [role='option']").filter(has_text=pattern).last
-        if await _click_if_visible(opt, timeout_ms=2000):
+        opt = page.locator(opt_sel).filter(has_text=pattern).first
+        if await _click_if_visible(opt, timeout_ms=1500, force=True):
+            return True
+        broad = page.locator("div, li, button").filter(has_text=pattern).last
+        if await _click_if_visible(broad, timeout_ms=1500, force=True):
             return True
 
+    exact_pat = re.compile(rf"^\s*{re.escape(desired_value)}\s*$", re.I)
+    exact_role = page.locator(opt_sel).filter(has_text=exact_pat).first
+    if await _click_if_visible(exact_role, timeout_ms=1500, force=True):
+        return True
+
     exact_opt = page.get_by_text(desired_value, exact=True).last
-    if await _click_if_visible(exact_opt, timeout_ms=2000):
+    if await _click_if_visible(exact_opt, timeout_ms=1500, force=True):
+        return True
+
+    partial_role = page.locator(opt_sel).filter(has_text=desired_value).first
+    if await _click_if_visible(partial_role, timeout_ms=1200, force=True):
         return True
 
     partial_opt = page.get_by_text(desired_value, exact=False).last
-    return await _click_if_visible(partial_opt, timeout_ms=1500)
+    return await _click_if_visible(partial_opt, timeout_ms=1200, force=True)
 
 
 async def _fill_wizard_steps(
@@ -667,26 +709,50 @@ async def _fill_wizard_steps(
                 .filter(has_not_text=re.compile(r"\bPOSITION\b", re.I))
                 .last
             )
-            pl_dropdown = pl_field.locator(
-                '[role="combobox"], select, input, [class*="select" i], [tabindex]'
+            pl_trigger = pl_field.locator(
+                '[class*="control" i], [class*="placeholder" i], select, [class*="select" i], [tabindex]'
             ).first
+            pl_input = pl_field.locator('input[role="combobox"], input').first
             selected_ok = False
-            clicked_dropdown = await _click_if_visible(pl_dropdown, timeout_ms=2500)
+            clicked_dropdown = await _click_if_visible(pl_trigger, timeout_ms=2500, force=True)
+            if not clicked_dropdown:
+                clicked_dropdown = await _click_if_visible(pl_input, timeout_ms=1500, force=True)
             if not clicked_dropdown:
                 fallback_dropdown = card_box.locator('[role="combobox"], select, input').first
-                clicked_dropdown = await _click_if_visible(fallback_dropdown, timeout_ms=1500)
+                clicked_dropdown = await _click_if_visible(
+                    fallback_dropdown, timeout_ms=1500, force=True
+                )
             if clicked_dropdown:
-                await page.wait_for_timeout(400)
-                opt = page.get_by_text(series_name, exact=False).last
-                selected_ok = await _click_if_visible(opt, timeout_ms=2500)
+                await page.wait_for_timeout(350)
+                try:
+                    await pl_input.wait_for(state="visible", timeout=500)
+                    await _focus_combobox_and_type(page, pl_input, series_name)
+                    await page.wait_for_timeout(350)
+                except PlaywrightTimeoutError:
+                    pass
+                role_opt = (
+                    page.locator('[role="option"], [id*="-option-"]')
+                    .filter(has_text=re.compile(re.escape(series_name), re.I))
+                    .first
+                )
+                selected_ok = await _click_if_visible(role_opt, timeout_ms=2000, force=True)
+                if not selected_ok:
+                    opt = page.get_by_text(series_name, exact=False).last
+                    selected_ok = await _click_if_visible(opt, timeout_ms=1500, force=True)
 
             if selected_ok:
                 pos = str(job.get("nucleus_playlist_position") or "Add to Bottom").strip()
                 if pos != "Add to Bottom":
                     pos_trigger = card_box.get_by_text("Add to Bottom", exact=False).first
-                    if await _click_if_visible(pos_trigger, timeout_ms=1500):
-                        pos_opt = page.get_by_text(pos, exact=True).last
-                        await _click_if_visible(pos_opt, timeout_ms=1500)
+                    if await _click_if_visible(pos_trigger, timeout_ms=1500, force=True):
+                        pos_role = (
+                            page.locator('[role="option"], [id*="-option-"]')
+                            .filter(has_text=re.compile(rf"^\s*{re.escape(pos)}\s*$", re.I))
+                            .first
+                        )
+                        if not await _click_if_visible(pos_role, timeout_ms=1500, force=True):
+                            pos_opt = page.get_by_text(pos, exact=True).last
+                            await _click_if_visible(pos_opt, timeout_ms=1500, force=True)
                 await _click_continue(page, selectors, timeout_ms)
             else:
                 log_cb(
@@ -827,7 +893,7 @@ async def _fill_scripture_rows(
         )
 
         # Chapter & Verse inputs in the newly added last row
-        num_inputs = scripture_card.locator("input:visible")
+        num_inputs = scripture_card.locator('input:not([role="combobox"]):visible')
         count = await num_inputs.count()
         if count >= 2:
             chap_loc = num_inputs.nth(count - 2)
@@ -856,20 +922,25 @@ async def _fill_topics(
     except PlaywrightTimeoutError:
         return
 
-    await topics_card.click()
+    await _click_if_visible(topics_card, timeout_ms=2000, force=True)
     await page.wait_for_timeout(300)
     input_loc = await _find_first_locator(
         topics_card, 'input[type="text"], input[role="combobox"], input', timeout_ms=2000
     )
     for topic in topics:
         log_cb(f"Adding Nucleus topic '{topic}'...")
-        if input_loc is not None:
-            await input_loc.click()
-            await input_loc.fill("")
-        await page.keyboard.type(topic, delay=20)
+        await _focus_combobox_and_type(page, input_loc, topic)
         await page.wait_for_timeout(350)
-        opt = page.get_by_text(topic, exact=True).last
-        if not await _click_if_visible(opt, timeout_ms=800):
+        role_opt = (
+            page.locator('[role="option"], [id*="-option-"]')
+            .filter(has_text=re.compile(rf"^\s*{re.escape(topic)}\s*$", re.I))
+            .first
+        )
+        clicked_topic = await _click_if_visible(role_opt, timeout_ms=800, force=True)
+        if not clicked_topic:
+            opt = page.get_by_text(topic, exact=True).last
+            clicked_topic = await _click_if_visible(opt, timeout_ms=800, force=True)
+        if not clicked_topic:
             await page.keyboard.press("Enter")
         await page.wait_for_timeout(250)
 

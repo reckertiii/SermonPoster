@@ -386,8 +386,11 @@ async def run_pipeline(
             )
             archive_type = storage.get_archive_storage_type(cfg)
 
+            thumb_path = Path(job["thumbnail_path"]) if job.get("thumbnail_path") else None
+
             if archive_type == "smb":
                 archive_cfg = smb_storage.get_smb_config("archive", cfg)
+                vid_sub, aud_sub, thm_sub = smb_storage.get_archive_smb_subpaths(cfg)
                 incoming_smb_cfg = (
                     smb_storage.get_smb_config("incoming", cfg)
                     if (video_smb_rel or audio_smb_rel)
@@ -411,16 +414,22 @@ async def run_pipeline(
                         job_id, "audio", audio_raw, "archive", cfg
                     )
                 )
-                archive_dir, archive_video, archive_audio = await asyncio.to_thread(
-                    smb_storage.archive_to_smb,
-                    archive_cfg,
-                    job["sermon_date"],
-                    job["title"],
-                    local_video,
-                    local_audio,
-                    incoming_smb_cfg,
-                    video_smb_rel,
-                    audio_smb_rel,
+                archive_dir, archive_video, archive_audio, archive_thumb = (
+                    await asyncio.to_thread(
+                        smb_storage.archive_to_smb,
+                        archive_cfg,
+                        job["sermon_date"],
+                        job["title"],
+                        local_video,
+                        local_audio,
+                        incoming_smb_cfg,
+                        video_smb_rel,
+                        audio_smb_rel,
+                        vid_sub,
+                        aud_sub,
+                        thumb_path,
+                        thm_sub,
+                    )
                 )
             else:
                 local_video = await _materialize_media_for_stage(
@@ -429,13 +438,16 @@ async def run_pipeline(
                 local_audio = await _materialize_media_for_stage(
                     job_id, "audio", audio_raw, "archive", cfg
                 )
-                archive_dir, archive_video, archive_audio = await asyncio.to_thread(
-                    storage.archive_sermon_media,
-                    job["sermon_date"],
-                    job["title"],
-                    local_video,
-                    local_audio,
-                    cfg,
+                archive_dir, archive_video, archive_audio, archive_thumb = (
+                    await asyncio.to_thread(
+                        storage.archive_sermon_media,
+                        job["sermon_date"],
+                        job["title"],
+                        local_video,
+                        local_audio,
+                        cfg,
+                        thumb_path,
+                    )
                 )
                 if video_smb_rel or audio_smb_rel:
                     incoming_smb_cfg = smb_storage.get_smb_config("incoming", cfg)
@@ -461,15 +473,19 @@ async def run_pipeline(
                     "archive_dir": str(archive_dir),
                     "archive_video_path": str(archive_video),
                     "archive_audio_path": str(archive_audio),
+                    "archive_thumbnail_path": str(archive_thumb) if archive_thumb else "",
                     "archive_error": "",
                     "thumbnail_path": None,
                 },
                 cfg,
             )
+            msg_parts = [f"Video: {archive_video}", f"Audio: {archive_audio}"]
+            if archive_thumb:
+                msg_parts.append(f"Thumbnail: {archive_thumb}")
             _log_and_broadcast(
                 job_id,
                 "archive",
-                f"Archived media to {archive_dir}",
+                "Archived media -> " + " | ".join(msg_parts),
                 settings=cfg,
             )
         except Exception as exc:

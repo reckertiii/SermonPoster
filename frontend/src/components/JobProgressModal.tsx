@@ -152,8 +152,26 @@ export function JobProgressModal({ initialJob, onClose, onJobUpdated }: JobProgr
                   Open in YouTube Studio <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
-              {job.archive_dir && (
-                <span className="text-stone-600">Archived: {job.archive_dir}</span>
+            </div>
+          )}
+
+          {(job.archive_video_path || job.archive_audio_path || job.archive_thumbnail_path) && (
+            <div className="space-y-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-950">
+              <p className="font-semibold text-emerald-900">Archived Files</p>
+              {job.archive_video_path && (
+                <p className="break-all">
+                  <span className="font-medium">Video:</span> {job.archive_video_path}
+                </p>
+              )}
+              {job.archive_audio_path && (
+                <p className="break-all">
+                  <span className="font-medium">Audio:</span> {job.archive_audio_path}
+                </p>
+              )}
+              {job.archive_thumbnail_path && (
+                <p className="break-all">
+                  <span className="font-medium">Thumbnail:</span> {job.archive_thumbnail_path}
+                </p>
               )}
             </div>
           )}

@@ -77,6 +77,16 @@ def _parse_port(raw_port: str | int | None) -> int:
     return port if 1 <= port <= 65535 else 445
 
 
+def get_archive_smb_subpaths(settings: Settings | None = None) -> tuple[str, str, str]:
+    """Return (video_subpath, audio_subpath, thumbnail_subpath) for SMB archiving."""
+    cfg = settings or get_settings()
+    base = normalize_smb_subpath(get_setting("archive_smb_path", cfg))
+    video_sub = normalize_smb_subpath(get_setting("archive_video_smb_path", cfg)) or base
+    audio_sub = normalize_smb_subpath(get_setting("archive_audio_smb_path", cfg)) or base
+    thumb_sub = normalize_smb_subpath(get_setting("archive_thumbnail_smb_path", cfg))
+    return video_sub, audio_sub, thumb_sub
+
+
 def get_smb_config(
     target: Literal["incoming", "archive"],
     settings: Settings | None = None,
@@ -406,14 +416,18 @@ def archive_to_smb(
     incoming_smb_cfg: SmbConfig | None = None,
     video_smb_rel: str | None = None,
     audio_smb_rel: str | None = None,
-) -> tuple[str, str, str]:
-    """Move & rename video and audio into SMB {archive_subpath}/YYYY/YYYY-MM-DD - Title/."""
+    video_subpath: str | None = None,
+    audio_subpath: str | None = None,
+    thumbnail_local_path: Path | None = None,
+    thumbnail_subpath: str = "",
+) -> tuple[str, str, str, str]:
+    """Move & rename video, audio, and optional thumbnail into SMB {subpath}/YYYY/YYYY-MM-DD - Title.<ext>."""
     arch_kwargs = _smb_kwargs(archive_cfg)
     same_share = bool(
         incoming_smb_cfg is not None and is_same_smb_share(incoming_smb_cfg, archive_cfg)
     )
 
-    # Validate sources exist before creating destination folder
+    # Validate sources exist before writing destination files
     if video_smb_rel and same_share and incoming_smb_cfg is not None:
         stat_incoming_file(incoming_smb_cfg, video_smb_rel)
     elif not video_local_path or not video_local_path.is_file():
@@ -426,24 +440,28 @@ def archive_to_smb(
 
     year = sermon_date.split("-", 1)[0]
     safe_title = sanitize_filename(title)
-    base_folder_name = f"{sermon_date} - {safe_title}"
-    archive_base = normalize_smb_subpath(archive_cfg.subpath)
-    year_sub = f"{archive_base}/{year}" if archive_base else year
-    smbclient.makedirs(_unc_path(archive_cfg, year_sub), exist_ok=True, **arch_kwargs)
+    base_name = f"{sermon_date} - {safe_title}"
+    default_base = normalize_smb_subpath(archive_cfg.subpath)
+    eff_video_base = (
+        normalize_smb_subpath(video_subpath) if video_subpath is not None else default_base
+    )
+    eff_audio_base = (
+        normalize_smb_subpath(audio_subpath) if audio_subpath is not None else default_base
+    )
+    eff_thumb_base = normalize_smb_subpath(thumbnail_subpath)
 
-    candidate_name = base_folder_name
-    suffix_num = 2
-    while smbclient.path.exists(_unc_path(archive_cfg, year_sub, candidate_name), **arch_kwargs):
-        candidate_name = f"{base_folder_name} ({suffix_num})"
-        suffix_num += 1
+    def _transfer(base_sub: str, local_p: Path | None, smb_rel: str | None) -> tuple[str, str]:
+        year_sub = f"{base_sub}/{year}" if base_sub else year
+        smbclient.makedirs(_unc_path(archive_cfg, year_sub), exist_ok=True, **arch_kwargs)
 
-    target_sub = f"{year_sub}/{candidate_name}"
-    smbclient.makedirs(_unc_path(archive_cfg, target_sub), exist_ok=False, **arch_kwargs)
-
-    def _transfer(kind_label: str, local_p: Path | None, smb_rel: str | None) -> str:
         ext = Path(smb_rel).suffix if smb_rel else (local_p.suffix if local_p else "")
-        dest_name = f"{base_folder_name} - {kind_label}{ext}"
-        dest_sub = f"{target_sub}/{dest_name}"
+        candidate_name = f"{base_name}{ext}"
+        dest_sub = f"{year_sub}/{candidate_name}"
+        suffix_num = 2
+        while smbclient.path.exists(_unc_path(archive_cfg, dest_sub), **arch_kwargs):
+            candidate_name = f"{base_name} ({suffix_num}){ext}"
+            dest_sub = f"{year_sub}/{candidate_name}"
+            suffix_num += 1
         dest_unc = _unc_path(archive_cfg, dest_sub)
 
         if smb_rel and same_share and incoming_smb_cfg is not None:
@@ -462,8 +480,16 @@ def archive_to_smb(
                 remove_incoming_file(incoming_smb_cfg, smb_rel)
             local_p.unlink(missing_ok=True)
 
-        return format_smb_share_path(archive_cfg, dest_sub)
+        return (
+            format_smb_share_path(archive_cfg, year_sub),
+            format_smb_share_path(archive_cfg, dest_sub),
+        )
 
-    video_uri = _transfer("Video", video_local_path, video_smb_rel)
-    audio_uri = _transfer("Audio", audio_local_path, audio_smb_rel)
-    return format_smb_share_path(archive_cfg, target_sub), video_uri, audio_uri
+    video_year_uri, video_uri = _transfer(eff_video_base, video_local_path, video_smb_rel)
+    _, audio_uri = _transfer(eff_audio_base, audio_local_path, audio_smb_rel)
+
+    thumb_uri = ""
+    if eff_thumb_base and thumbnail_local_path is not None and thumbnail_local_path.is_file():
+        _, thumb_uri = _transfer(eff_thumb_base, thumbnail_local_path, None)
+
+    return video_year_uri, video_uri, audio_uri, thumb_uri

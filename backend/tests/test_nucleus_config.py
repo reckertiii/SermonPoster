@@ -94,3 +94,61 @@ def test_youtube_oauth_callback_state_validation(app_env, monkeypatch):
     assert ok_res.status_code == 200
     assert captured["code"] == "good-code"
     assert captured["redirect_uri"] == auth_res.json()["redirect_uri"]
+
+
+def test_nucleus_default_settings_roundtrip(app_env):
+    client = app_env["client"]
+    client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin-test-pass"},
+    )
+
+    pub_before = client.get("/api/settings/public").json()
+    assert pub_before["nucleus_default_privacy"] == "public"
+    assert pub_before["nucleus_default_service_time"] == "09:00"
+    assert pub_before["nucleus_default_bible_version"] == "NIV"
+    assert pub_before["nucleus_default_playlist_position"] == "Add to Bottom"
+    assert pub_before["nucleus_include_in_podcast_default"] is True
+
+    put_res = client.put(
+        "/api/settings",
+        json={
+            "nucleus_default_privacy": "hidden",
+            "nucleus_default_service_time": "10:30",
+            "nucleus_default_bible_version": "ESV",
+            "nucleus_default_playlist_position": "Add to Top",
+            "nucleus_include_in_podcast_default": False,
+        },
+    )
+    assert put_res.status_code == 200
+    body = put_res.json()
+    assert body["nucleus_default_privacy"] == "hidden"
+    assert body["nucleus_default_service_time"] == "10:30"
+    assert body["nucleus_default_bible_version"] == "ESV"
+    assert body["nucleus_default_playlist_position"] == "Add to Top"
+    assert body["nucleus_include_in_podcast_default"] is False
+
+    pub_after = client.get("/api/settings/public").json()
+    assert pub_after["nucleus_default_privacy"] == "hidden"
+    assert pub_after["nucleus_default_service_time"] == "10:30"
+    assert pub_after["nucleus_default_bible_version"] == "ESV"
+    assert pub_after["nucleus_default_playlist_position"] == "Add to Top"
+    assert pub_after["nucleus_include_in_podcast_default"] is False
+
+
+def test_nucleus_speaker_resolution_and_verse_normalization():
+    speakers = [
+        {"name": "Kristy Harrison", "title": "Pastor", "is_guest": False},
+        {"name": "Katie Stevens", "title": "", "is_guest": True},
+    ]
+    assert nucleus._resolve_speaker_list({"speakers": speakers}) == [
+        "Kristy Harrison",
+        "Katie Stevens",
+    ]
+    assert nucleus._resolve_speaker_list({"speaker_name": "John Doe, Jane Doe"}) == [
+        "John Doe",
+        "Jane Doe",
+    ]
+    assert nucleus._normalize_verse_for_input("7-10", "number") == "7"
+    assert nucleus._normalize_verse_for_input("7-10", "text") == "7-10"
+    assert nucleus._normalize_verse_for_input("abc", "number") == ""

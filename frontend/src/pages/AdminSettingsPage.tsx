@@ -20,9 +20,12 @@ import {
   Youtube,
 } from 'lucide-react'
 import { api } from '../api'
+import { BIBLE_VERSIONS } from '../constants/bible'
 import type {
   AdminSettings,
   InspectedElement,
+  NucleusPrivacy,
+  PlaylistPosition,
   SmbConnectionPayload,
   Speaker,
   StorageBrowseResponse,
@@ -67,6 +70,12 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
   const [nucleusUrl, setNucleusUrl] = useState('')
   const [nucleusEmail, setNucleusEmail] = useState('')
   const [nucleusPassword, setNucleusPassword] = useState('')
+  const [nucleusDefaultPrivacy, setNucleusDefaultPrivacy] = useState<NucleusPrivacy>('public')
+  const [nucleusDefaultServiceTime, setNucleusDefaultServiceTime] = useState('09:00')
+  const [nucleusDefaultBibleVersion, setNucleusDefaultBibleVersion] = useState('NIV')
+  const [nucleusDefaultPlaylistPosition, setNucleusDefaultPlaylistPosition] =
+    useState<PlaylistPosition>('Add to Bottom')
+  const [nucleusIncludeInPodcastDefault, setNucleusIncludeInPodcastDefault] = useState(true)
   const [selectorsText, setSelectorsText] = useState('')
   const [testingNucleus, setTestingNucleus] = useState(false)
   const [inspectingNucleus, setInspectingNucleus] = useState(false)
@@ -92,6 +101,9 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
   const [archiveType, setArchiveType] = useState<'local' | 'smb'>('local')
   const [incomingDirInput, setIncomingDirInput] = useState('')
   const [archiveDirInput, setArchiveDirInput] = useState('')
+  const [archiveVideoDirInput, setArchiveVideoDirInput] = useState('')
+  const [archiveAudioDirInput, setArchiveAudioDirInput] = useState('')
+  const [archiveThumbDirInput, setArchiveThumbDirInput] = useState('')
   const [browseData, setBrowseData] = useState<StorageBrowseResponse | null>(null)
   const [newFolderName, setNewFolderName] = useState('')
   const [browsing, setBrowsing] = useState(false)
@@ -109,12 +121,17 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
   const [archiveSmbPort, setArchiveSmbPort] = useState('445')
   const [archiveSmbShare, setArchiveSmbShare] = useState('')
   const [archiveSmbPath, setArchiveSmbPath] = useState('')
+  const [archiveVideoSmbPath, setArchiveVideoSmbPath] = useState('')
+  const [archiveAudioSmbPath, setArchiveAudioSmbPath] = useState('')
+  const [archiveThumbSmbPath, setArchiveThumbSmbPath] = useState('')
   const [archiveSmbUsername, setArchiveSmbUsername] = useState('')
   const [archiveSmbPassword, setArchiveSmbPassword] = useState('')
   const [archiveSmbDomain, setArchiveSmbDomain] = useState('')
 
   const [testingSmbTarget, setTestingSmbTarget] = useState<'incoming' | 'archive' | null>(null)
-  const [smbBrowseTarget, setSmbBrowseTarget] = useState<'incoming' | 'archive' | null>(null)
+  const [smbBrowseSlot, setSmbBrowseSlot] = useState<
+    'incoming' | 'video' | 'audio' | 'thumbnail' | null
+  >(null)
   const [smbBrowseData, setSmbBrowseData] = useState<StorageBrowseResponse | null>(null)
   const [smbBrowsing, setSmbBrowsing] = useState(false)
   const [newSmbFolderName, setNewSmbFolderName] = useState('')
@@ -127,6 +144,11 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
     setYtClientId(cfg.youtube_client_id)
     setNucleusUrl(cfg.nucleus_url)
     setNucleusEmail(cfg.nucleus_email)
+    setNucleusDefaultPrivacy(cfg.nucleus_default_privacy)
+    setNucleusDefaultServiceTime(cfg.nucleus_default_service_time)
+    setNucleusDefaultBibleVersion(cfg.nucleus_default_bible_version)
+    setNucleusDefaultPlaylistPosition(cfg.nucleus_default_playlist_position)
+    setNucleusIncludeInPodcastDefault(cfg.nucleus_include_in_podcast_default)
 
     setIncomingType(cfg.incoming_storage_type === 'smb' ? 'smb' : 'local')
     setArchiveType(cfg.archive_storage_type === 'smb' ? 'smb' : 'local')
@@ -141,8 +163,17 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
     setArchiveSmbPort(cfg.archive_smb_port || '445')
     setArchiveSmbShare(cfg.archive_smb_share)
     setArchiveSmbPath(cfg.archive_smb_path)
+    setArchiveVideoSmbPath(cfg.archive_video_smb_path)
+    setArchiveAudioSmbPath(cfg.archive_audio_smb_path)
+    setArchiveThumbSmbPath(cfg.archive_thumbnail_smb_path)
     setArchiveSmbUsername(cfg.archive_smb_username)
     setArchiveSmbDomain(cfg.archive_smb_domain)
+    if (cfg.archive_storage_type === 'local') {
+      setArchiveDirInput(cfg.archive_dir)
+      setArchiveVideoDirInput(cfg.archive_video_dir)
+      setArchiveAudioDirInput(cfg.archive_audio_dir)
+      setArchiveThumbDirInput(cfg.archive_thumbnail_dir)
+    }
   }
 
   async function loadAll() {
@@ -166,6 +197,9 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
     setArchiveDirInput(
       rootsRes.archive_dir || (cfg.archive_storage_type === 'local' ? rootsRes.effective_archive_dir : ''),
     )
+    setArchiveVideoDirInput(rootsRes.archive_video_dir ?? cfg.archive_video_dir ?? '')
+    setArchiveAudioDirInput(rootsRes.archive_audio_dir ?? cfg.archive_audio_dir ?? '')
+    setArchiveThumbDirInput(rootsRes.archive_thumbnail_dir ?? cfg.archive_thumbnail_dir ?? '')
     const firstValidRoot = rootsRes.roots.find((r) => r.exists)
     if (firstValidRoot) {
       try {
@@ -307,9 +341,14 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
   async function handleSaveNucleus(e: FormEvent) {
     e.preventDefault()
     try {
-      const payload: Record<string, string> = {
+      const payload: Record<string, string | boolean> = {
         nucleus_url: nucleusUrl,
         nucleus_email: nucleusEmail,
+        nucleus_default_privacy: nucleusDefaultPrivacy,
+        nucleus_default_service_time: nucleusDefaultServiceTime,
+        nucleus_default_bible_version: nucleusDefaultBibleVersion,
+        nucleus_default_playlist_position: nucleusDefaultPlaylistPosition,
+        nucleus_include_in_podcast_default: nucleusIncludeInPodcastDefault,
       }
       if (nucleusPassword) payload.nucleus_password = nucleusPassword
       const updated = await api.updateAdminSettings(payload)
@@ -322,7 +361,7 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
       }
       const savedSel = await api.updateNucleusSelectors(parsed)
       setSelectorsText(JSON.stringify(savedSel, null, 2))
-      notify('Nucleus credentials and selectors saved.')
+      notify('Nucleus settings and selectors saved.')
     } catch (err) {
       fail(err)
     }
@@ -459,12 +498,16 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
     }
   }
 
-  async function openSmbPath(target: 'incoming' | 'archive', subpath: string) {
+  async function openSmbPath(
+    slot: 'incoming' | 'video' | 'audio' | 'thumbnail',
+    subpath: string,
+  ) {
     setSmbBrowsing(true)
     setError(null)
     try {
+      const target = slot === 'incoming' ? 'incoming' : 'archive'
       const res = await api.browseSmbStorage(buildSmbPayload(target, subpath))
-      setSmbBrowseTarget(target)
+      setSmbBrowseSlot(slot)
       setSmbBrowseData(res)
     } catch (err) {
       fail(err)
@@ -474,41 +517,53 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
   }
 
   async function handleCreateSmbSubfolder() {
-    if (!smbBrowseTarget || !smbBrowseData || !newSmbFolderName.trim()) return
+    if (!smbBrowseSlot || !smbBrowseData || !newSmbFolderName.trim()) return
     try {
-      const payload = buildSmbPayload(smbBrowseTarget, smbBrowseData.current_path)
+      const target = smbBrowseSlot === 'incoming' ? 'incoming' : 'archive'
+      const payload = buildSmbPayload(target, smbBrowseData.current_path)
       await api.createSmbFolder({
         ...payload,
         parent_path: smbBrowseData.current_path,
         folder_name: newSmbFolderName.trim(),
       })
       setNewSmbFolderName('')
-      await openSmbPath(smbBrowseTarget, smbBrowseData.current_path)
+      await openSmbPath(smbBrowseSlot, smbBrowseData.current_path)
       notify('Created SMB folder.')
     } catch (err) {
       fail(err)
     }
   }
 
-  function applySmbSelection(target: 'incoming' | 'archive', subpath: string) {
-    if (target === 'incoming') {
+  function applySmbSelection(
+    slot: 'incoming' | 'video' | 'audio' | 'thumbnail',
+    subpath: string,
+  ) {
+    if (slot === 'incoming') {
+      setIncomingType('smb')
       setIncomingSmbPath(subpath)
+    } else if (slot === 'video') {
+      setArchiveType('smb')
+      setArchiveVideoSmbPath(subpath)
+    } else if (slot === 'audio') {
+      setArchiveType('smb')
+      setArchiveAudioSmbPath(subpath)
     } else {
-      setArchiveSmbPath(subpath)
+      setArchiveType('smb')
+      setArchiveThumbSmbPath(subpath)
     }
-    notify(`Selected ${target} SMB subfolder: ${subpath || '(share root)'}. Click Save Storage Settings to apply.`)
+    notify(`Selected ${slot} SMB subfolder: ${subpath || '(share root)'}. Click Save Storage Settings to apply.`)
   }
 
-  function copyIncomingSmbToArchive() {
-    setArchiveSmbHost(incomingSmbHost)
-    setArchiveSmbPort(incomingSmbPort)
-    setArchiveSmbShare(incomingSmbShare)
-    setArchiveSmbUsername(incomingSmbUsername)
-    setArchiveSmbDomain(incomingSmbDomain)
-    if (incomingSmbPassword) {
-      setArchiveSmbPassword(incomingSmbPassword)
+  function copyArchiveSmbToIncoming() {
+    setIncomingSmbHost(archiveSmbHost)
+    setIncomingSmbPort(archiveSmbPort)
+    setIncomingSmbShare(archiveSmbShare)
+    setIncomingSmbUsername(archiveSmbUsername)
+    setIncomingSmbDomain(archiveSmbDomain)
+    if (archiveSmbPassword) {
+      setIncomingSmbPassword(archiveSmbPassword)
     }
-    notify('Copied SMB server and credentials from Incoming.')
+    notify('Copied SMB server and credentials from Archive.')
   }
 
   async function handleSaveStoragePaths(e: FormEvent) {
@@ -527,6 +582,9 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
         archive_smb_port: archiveSmbPort.trim() || '445',
         archive_smb_share: archiveSmbShare.trim(),
         archive_smb_path: archiveSmbPath.trim(),
+        archive_video_smb_path: archiveVideoSmbPath.trim(),
+        archive_audio_smb_path: archiveAudioSmbPath.trim(),
+        archive_thumbnail_smb_path: archiveThumbSmbPath.trim(),
         archive_smb_username: archiveSmbUsername.trim(),
         archive_smb_domain: archiveSmbDomain.trim(),
       }
@@ -535,6 +593,9 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
       }
       if (archiveType === 'local') {
         payload.archive_dir = archiveDirInput.trim()
+        payload.archive_video_dir = archiveVideoDirInput.trim()
+        payload.archive_audio_dir = archiveAudioDirInput.trim()
+        payload.archive_thumbnail_dir = archiveThumbDirInput.trim()
       }
       if (incomingSmbPassword) {
         payload.incoming_smb_password = incomingSmbPassword
@@ -557,6 +618,9 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
         rootsRes.archive_dir ||
           (updated.archive_storage_type === 'local' ? rootsRes.effective_archive_dir : ''),
       )
+      setArchiveVideoDirInput(rootsRes.archive_video_dir ?? updated.archive_video_dir ?? '')
+      setArchiveAudioDirInput(rootsRes.archive_audio_dir ?? updated.archive_audio_dir ?? '')
+      setArchiveThumbDirInput(rootsRes.archive_thumbnail_dir ?? updated.archive_thumbnail_dir ?? '')
       notify('Storage settings saved.')
     } catch (err) {
       fail(err)
@@ -570,11 +634,17 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
         archive_storage_type: 'local',
         incoming_dir: '',
         archive_dir: '',
+        archive_video_dir: '',
+        archive_audio_dir: '',
+        archive_thumbnail_dir: '',
       })
       applySettingsToState(updated)
       setIncomingDirInput(updated.effective_incoming_dir)
       setArchiveDirInput(updated.effective_archive_dir)
-      notify('Reset Incoming & Archive folders to local container defaults.')
+      setArchiveVideoDirInput('')
+      setArchiveAudioDirInput('')
+      setArchiveThumbDirInput('')
+      notify('Reset Archive & Incoming folders to local container defaults.')
     } catch (err) {
       fail(err)
     }
@@ -762,22 +832,325 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
               <HardDrive className="mt-0.5 h-5 w-5 text-amber-600" />
               <div>
                 <h2 className="text-sm font-bold text-stone-900">
-                  Incoming &amp; Archive Storage (Local / SMB)
+                  Server Archive Storage (Video, Audio &amp; Thumbnail)
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Configure each folder independently as either a local/TrueNAS mounted path or a
-                  direct SMB network share.
+                  Files uploaded from your computer are saved as{' '}
+                  <code>&lt;Folder&gt;/YYYY/YYYY-MM-DD - Sermon Title.&lt;ext&gt;</code> in
+                  separate Video, Audio, and optional Thumbnail folders.
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-              {/* Incoming Storage Card */}
-              <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+            {/* Primary Archive Storage Card */}
+            <div className="space-y-4 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
+                  Archive Destination Type
+                </h3>
+                <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setArchiveType('local')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      archiveType === 'local'
+                        ? 'bg-white text-stone-900 shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    Local / Mounted Pool
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setArchiveType('smb')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                      archiveType === 'smb'
+                        ? 'bg-white text-stone-900 shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <Network className="h-3 w-3" /> SMB Share
+                  </button>
+                </div>
+              </div>
+
+              {archiveType === 'local' ? (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-700">
+                      Video Archive Folder
+                    </label>
+                    <input
+                      type="text"
+                      value={archiveVideoDirInput}
+                      onChange={(e) => setArchiveVideoDirInput(e.target.value)}
+                      placeholder={
+                        adminSettings?.effective_archive_dir || '/storage/main/sermons/video'
+                      }
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                    {adminSettings && (
+                      <p className="mt-1 truncate text-[11px] text-stone-500">
+                        Active: <code>{adminSettings.effective_archive_video_dir}</code>
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-700">
+                      Audio Archive Folder
+                    </label>
+                    <input
+                      type="text"
+                      value={archiveAudioDirInput}
+                      onChange={(e) => setArchiveAudioDirInput(e.target.value)}
+                      placeholder={
+                        adminSettings?.effective_archive_dir || '/storage/main/sermons/audio'
+                      }
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                    {adminSettings && (
+                      <p className="mt-1 truncate text-[11px] text-stone-500">
+                        Active: <code>{adminSettings.effective_archive_audio_dir}</code>
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-stone-700">
+                      Thumbnail Archive Folder (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={archiveThumbDirInput}
+                      onChange={(e) => setArchiveThumbDirInput(e.target.value)}
+                      placeholder="Leave blank to keep thumbnails temporary"
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                    />
+                    <p className="mt-1 truncate text-[11px] text-stone-500">
+                      {adminSettings?.effective_archive_thumbnail_dir ? (
+                        <>
+                          Active: <code>{adminSettings.effective_archive_thumbnail_dir}</code>
+                        </>
+                      ) : (
+                        'Not archived (cleaned up after posting)'
+                      )}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        SMB Server / IP *
+                      </label>
+                      <input
+                        type="text"
+                        value={archiveSmbHost}
+                        onChange={(e) => setArchiveSmbHost(e.target.value)}
+                        placeholder="192.168.32.104"
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Port
+                      </label>
+                      <input
+                        type="text"
+                        value={archiveSmbPort}
+                        onChange={(e) => setArchiveSmbPort(e.target.value)}
+                        placeholder="445"
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Share Name *
+                      </label>
+                      <input
+                        type="text"
+                        value={archiveSmbShare}
+                        onChange={(e) => setArchiveSmbShare(e.target.value)}
+                        placeholder="e.g. Grace Cortland"
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Username
+                      </label>
+                      <input
+                        type="text"
+                        value={archiveSmbUsername}
+                        onChange={(e) => setArchiveSmbUsername(e.target.value)}
+                        placeholder="sermonuser"
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Password{' '}
+                        {adminSettings?.has_archive_smb_password && (
+                          <span className="text-emerald-700">(saved)</span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        value={archiveSmbPassword}
+                        onChange={(e) => setArchiveSmbPassword(e.target.value)}
+                        placeholder={
+                          adminSettings?.has_archive_smb_password ? 'Keep saved' : ''
+                        }
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Domain
+                      </label>
+                      <input
+                        type="text"
+                        value={archiveSmbDomain}
+                        onChange={(e) => setArchiveSmbDomain(e.target.value)}
+                        placeholder="Optional"
+                        className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={testingSmbTarget === 'archive'}
+                      onClick={() => void handleTestSmb('archive')}
+                      className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      {testingSmbTarget === 'archive' ? 'Testing...' : 'Test SMB Connection'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={smbBrowsing}
+                      onClick={() =>
+                        void openSmbPath('video', archiveVideoSmbPath || archiveSmbPath)
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      <Folder className="h-3.5 w-3.5 text-emerald-600" /> Browse SMB Share
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 border-t border-stone-200 pt-3 md:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Video Archive Subfolder
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={archiveVideoSmbPath}
+                          onChange={(e) => setArchiveVideoSmbPath(e.target.value)}
+                          placeholder="Worship (Music, Audio)/Online Sermon Video Downloads"
+                          className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={smbBrowsing}
+                          onClick={() =>
+                            void openSmbPath('video', archiveVideoSmbPath || archiveSmbPath)
+                          }
+                          className="shrink-0 rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
+                        >
+                          Browse
+                        </button>
+                      </div>
+                      {adminSettings && (
+                        <p className="mt-1 truncate text-[11px] text-stone-500">
+                          Active: <code>{adminSettings.effective_archive_video_dir}</code>
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Audio Archive Subfolder
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={archiveAudioSmbPath}
+                          onChange={(e) => setArchiveAudioSmbPath(e.target.value)}
+                          placeholder="Worship (Music, Audio)/Online Sermon Audio Downloads"
+                          className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={smbBrowsing}
+                          onClick={() =>
+                            void openSmbPath('audio', archiveAudioSmbPath || archiveSmbPath)
+                          }
+                          className="shrink-0 rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
+                        >
+                          Browse
+                        </button>
+                      </div>
+                      {adminSettings && (
+                        <p className="mt-1 truncate text-[11px] text-stone-500">
+                          Active: <code>{adminSettings.effective_archive_audio_dir}</code>
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                        Thumbnail Archive Subfolder (Optional)
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={archiveThumbSmbPath}
+                          onChange={(e) => setArchiveThumbSmbPath(e.target.value)}
+                          placeholder="Optional — leave blank if temporary"
+                          className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={smbBrowsing}
+                          onClick={() =>
+                            void openSmbPath('thumbnail', archiveThumbSmbPath || archiveSmbPath)
+                          }
+                          className="shrink-0 rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
+                        >
+                          Browse
+                        </button>
+                      </div>
+                      <p className="mt-1 truncate text-[11px] text-stone-500">
+                        {adminSettings?.effective_archive_thumbnail_dir ? (
+                          <>
+                            Active: <code>{adminSettings.effective_archive_thumbnail_dir}</code>
+                          </>
+                        ) : (
+                          'Not archived (cleaned up after posting)'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Secondary Collapsible Server Incoming Folder */}
+            <details className="rounded-xl border border-stone-200 bg-stone-50/50 p-4">
+              <summary className="cursor-pointer text-xs font-bold text-stone-700">
+                Optional: Server Incoming Folder (only needed if picking files already on the server)
+              </summary>
+              <div className="mt-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
-                    1. Incoming Folder (Upload Source)
-                  </h3>
+                  <span className="text-xs font-semibold text-stone-600">
+                    Incoming Source Type
+                  </span>
                   <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-medium">
                     <button
                       type="button"
@@ -819,6 +1192,25 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                   </div>
                 ) : (
                   <div className="space-y-2.5">
+                    {archiveType === 'smb' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={copyArchiveSmbToIncoming}
+                          className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
+                        >
+                          <Copy className="h-3 w-3" /> Copy SMB Server &amp; Credentials from
+                          Archive
+                        </button>
+                        {adminSettings?.has_archive_smb_password &&
+                          !adminSettings?.has_incoming_smb_password &&
+                          !incomingSmbPassword && (
+                            <span className="text-[11px] text-amber-700">
+                              Re-enter password below to save for Incoming.
+                            </span>
+                          )}
+                      </div>
+                    )}
                     <div className="grid grid-cols-3 gap-2">
                       <div className="col-span-2">
                         <label className="mb-1 block text-[11px] font-semibold text-stone-700">
@@ -934,203 +1326,8 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                     </div>
                   </div>
                 )}
-
-                {adminSettings && (
-                  <p className="text-[11px] text-stone-500">
-                    Active: <code>{adminSettings.effective_incoming_dir}</code>
-                  </p>
-                )}
               </div>
-
-              {/* Archive Storage Card */}
-              <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50/70 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
-                    2. Archive Folder (Permanent Storage)
-                  </h3>
-                  <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-medium">
-                    <button
-                      type="button"
-                      onClick={() => setArchiveType('local')}
-                      className={`rounded-md px-2.5 py-1 transition ${
-                        archiveType === 'local'
-                          ? 'bg-white text-stone-900 shadow-xs'
-                          : 'text-stone-600 hover:text-stone-900'
-                      }`}
-                    >
-                      Local / Mounted Pool
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setArchiveType('smb')}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
-                        archiveType === 'smb'
-                          ? 'bg-white text-stone-900 shadow-xs'
-                          : 'text-stone-600 hover:text-stone-900'
-                      }`}
-                    >
-                      <Network className="h-3 w-3" /> SMB Share
-                    </button>
-                  </div>
-                </div>
-
-                {archiveType === 'local' ? (
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-stone-700">
-                      Local / Mounted Archive Path
-                    </label>
-                    <input
-                      type="text"
-                      value={archiveDirInput}
-                      onChange={(e) => setArchiveDirInput(e.target.value)}
-                      placeholder="/storage/main/apps/sermon-poster/archive"
-                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 font-mono text-xs focus:border-amber-500 focus:outline-none"
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {incomingType === 'smb' && (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={copyIncomingSmbToArchive}
-                          className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-100"
-                        >
-                          <Copy className="h-3 w-3" /> Copy SMB Server &amp; Credentials from
-                          Incoming
-                        </button>
-                        {adminSettings?.has_incoming_smb_password &&
-                          !adminSettings?.has_archive_smb_password &&
-                          !archiveSmbPassword && (
-                            <span className="text-[11px] text-amber-700">
-                              Re-enter password below to save for Archive.
-                            </span>
-                          )}
-                      </div>
-                    )}
-                    <div className="grid grid-cols-3 gap-2">
-                      <div className="col-span-2">
-                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
-                          SMB Server / IP *
-                        </label>
-                        <input
-                          type="text"
-                          value={archiveSmbHost}
-                          onChange={(e) => setArchiveSmbHost(e.target.value)}
-                          placeholder="192.168.1.50 or truenas.local"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
-                          Port
-                        </label>
-                        <input
-                          type="text"
-                          value={archiveSmbPort}
-                          onChange={(e) => setArchiveSmbPort(e.target.value)}
-                          placeholder="445"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
-                          Share Name *
-                        </label>
-                        <input
-                          type="text"
-                          value={archiveSmbShare}
-                          onChange={(e) => setArchiveSmbShare(e.target.value)}
-                          placeholder="media"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
-                          Subfolder Path
-                        </label>
-                        <input
-                          type="text"
-                          value={archiveSmbPath}
-                          onChange={(e) => setArchiveSmbPath(e.target.value)}
-                          placeholder="sermons/archive"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs focus:border-amber-500 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
-                          Username
-                        </label>
-                        <input
-                          type="text"
-                          value={archiveSmbUsername}
-                          onChange={(e) => setArchiveSmbUsername(e.target.value)}
-                          placeholder="sermonuser"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
-                          Password{' '}
-                          {adminSettings?.has_archive_smb_password && (
-                            <span className="text-emerald-700">(saved)</span>
-                          )}
-                        </label>
-                        <input
-                          type="password"
-                          value={archiveSmbPassword}
-                          onChange={(e) => setArchiveSmbPassword(e.target.value)}
-                          placeholder={
-                            adminSettings?.has_archive_smb_password ? 'Keep saved' : ''
-                          }
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
-                          Domain
-                        </label>
-                        <input
-                          type="text"
-                          value={archiveSmbDomain}
-                          onChange={(e) => setArchiveSmbDomain(e.target.value)}
-                          placeholder="Optional"
-                          className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={testingSmbTarget === 'archive'}
-                        onClick={() => void handleTestSmb('archive')}
-                        className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
-                      >
-                        {testingSmbTarget === 'archive' ? 'Testing...' : 'Test SMB Connection'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={smbBrowsing}
-                        onClick={() => void openSmbPath('archive', archiveSmbPath)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-50"
-                      >
-                        <Folder className="h-3.5 w-3.5 text-emerald-600" /> Browse SMB Folders
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {adminSettings && (
-                  <p className="text-[11px] text-stone-500">
-                    Active: <code>{adminSettings.effective_archive_dir}</code>
-                  </p>
-                )}
-              </div>
-            </div>
+            </details>
 
             <div className="flex flex-wrap gap-2">
               <button
@@ -1149,16 +1346,16 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
             </div>
           </form>
 
-          {smbBrowseTarget && smbBrowseData && (
+          {smbBrowseSlot && smbBrowseData && (
             <div className="space-y-3 rounded-xl border border-amber-200 bg-white p-5 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
                   SMB Folder Browser (
-                  {smbBrowseTarget === 'incoming' ? 'Incoming Share' : 'Archive Share'})
+                  {smbBrowseSlot === 'incoming' ? 'Incoming Share' : 'Archive Share'})
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setSmbBrowseTarget(null)}
+                  onClick={() => setSmbBrowseSlot(null)}
                   className="inline-flex items-center gap-1 rounded-md border border-stone-300 px-2 py-1 text-xs text-stone-600 hover:bg-stone-100"
                 >
                   <X className="h-3.5 w-3.5" /> Close Browser
@@ -1172,7 +1369,7 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                       type="button"
                       disabled={smbBrowsing}
                       onClick={() =>
-                        void openSmbPath(smbBrowseTarget, smbBrowseData.parent_path ?? '')
+                        void openSmbPath(smbBrowseSlot, smbBrowseData.parent_path ?? '')
                       }
                       className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
                     >
@@ -1183,13 +1380,41 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                     {smbBrowseData.display_path || smbBrowseData.current_path || '/'}
                   </code>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => applySmbSelection(smbBrowseTarget, smbBrowseData.current_path)}
-                  className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                >
-                  Use This Folder for {smbBrowseTarget === 'incoming' ? 'Incoming' : 'Archive'}
-                </button>
+                <div className="flex flex-wrap gap-1.5">
+                  {smbBrowseSlot === 'incoming' ? (
+                    <button
+                      type="button"
+                      onClick={() => applySmbSelection('incoming', smbBrowseData.current_path)}
+                      className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Set Incoming
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => applySmbSelection('video', smbBrowseData.current_path)}
+                        className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                      >
+                        Set Video
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applySmbSelection('audio', smbBrowseData.current_path)}
+                        className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                      >
+                        Set Audio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applySmbSelection('thumbnail', smbBrowseData.current_path)}
+                        className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold text-stone-800 hover:bg-stone-100"
+                      >
+                        Set Thumbnail
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               <div className="flex gap-2">
@@ -1221,19 +1446,47 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                     >
                       <button
                         type="button"
-                        onClick={() => void openSmbPath(smbBrowseTarget, dir.path)}
+                        onClick={() => void openSmbPath(smbBrowseSlot, dir.path)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium text-stone-800 hover:text-amber-700"
                       >
                         <Folder className="h-4 w-4 shrink-0 text-amber-600" />
                         <span className="truncate">{dir.name}</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => applySmbSelection(smbBrowseTarget, dir.path)}
-                        className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
-                      >
-                        Select
-                      </button>
+                      <div className="flex shrink-0 gap-1.5">
+                        {smbBrowseSlot === 'incoming' ? (
+                          <button
+                            type="button"
+                            onClick={() => applySmbSelection('incoming', dir.path)}
+                            className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                          >
+                            Set Incoming
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => applySmbSelection('video', dir.path)}
+                              className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                            >
+                              Set Video
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applySmbSelection('audio', dir.path)}
+                              className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                            >
+                              Set Audio
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applySmbSelection('thumbnail', dir.path)}
+                              className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                            >
+                              Set Thumbnail
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   ))
                 )}
@@ -1289,22 +1542,42 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        setIncomingType('local')
-                        setIncomingDirInput(browseData.current_path)
+                        setArchiveType('local')
+                        setArchiveVideoDirInput(browseData.current_path)
                       }}
-                      className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                      className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
                     >
-                      Use as Incoming
+                      Set Video
                     </button>
                     <button
                       type="button"
                       onClick={() => {
                         setArchiveType('local')
-                        setArchiveDirInput(browseData.current_path)
+                        setArchiveAudioDirInput(browseData.current_path)
                       }}
                       className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
                     >
-                      Use as Archive
+                      Set Audio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArchiveType('local')
+                        setArchiveThumbDirInput(browseData.current_path)
+                      }}
+                      className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold text-stone-800 hover:bg-stone-100"
+                    >
+                      Set Thumbnail
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIncomingType('local')
+                        setIncomingDirInput(browseData.current_path)
+                      }}
+                      className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Set Incoming
                     </button>
                   </div>
                 </div>
@@ -1344,26 +1617,36 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                           <Folder className="h-4 w-4 shrink-0 text-amber-600" />
                           <span className="truncate">{dir.name}</span>
                         </button>
-                        <div className="flex shrink-0 gap-1.5">
+                        <div className="flex shrink-0 flex-wrap gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
-                              setIncomingType('local')
-                              setIncomingDirInput(dir.path)
+                              setArchiveType('local')
+                              setArchiveVideoDirInput(dir.path)
                             }}
                             className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
                           >
-                            Set Incoming
+                            Set Video
                           </button>
                           <button
                             type="button"
                             onClick={() => {
                               setArchiveType('local')
-                              setArchiveDirInput(dir.path)
+                              setArchiveAudioDirInput(dir.path)
                             }}
                             className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
                           >
-                            Set Archive
+                            Set Audio
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setArchiveType('local')
+                              setArchiveThumbDirInput(dir.path)
+                            }}
+                            className="rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100"
+                          >
+                            Set Thumbnail
                           </button>
                         </div>
                       </div>
@@ -1566,6 +1849,84 @@ export function AdminSettingsPage({ currentUser }: AdminSettingsPageProps) {
                   className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
                 />
               </div>
+            </div>
+
+            <div className="space-y-3 rounded-lg border border-stone-200 bg-stone-50 p-4">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-stone-700">
+                  Nucleus Sermon Defaults
+                </h3>
+                <p className="text-xs text-stone-500">
+                  Pre-filled on the Upload Sermon form for Nucleus creation wizard and media settings.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Default Sermon Privacy
+                  </label>
+                  <select
+                    value={nucleusDefaultPrivacy}
+                    onChange={(e) => setNucleusDefaultPrivacy(e.target.value as NucleusPrivacy)}
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="public">Public</option>
+                    <option value="hidden">Hidden</option>
+                    <option value="private">Private</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Default Service Time
+                  </label>
+                  <input
+                    type="time"
+                    value={nucleusDefaultServiceTime}
+                    onChange={(e) => setNucleusDefaultServiceTime(e.target.value)}
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Default Bible Version
+                  </label>
+                  <select
+                    value={nucleusDefaultBibleVersion}
+                    onChange={(e) => setNucleusDefaultBibleVersion(e.target.value)}
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {BIBLE_VERSIONS.map((v) => (
+                      <option key={v.code} value={v.code}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-stone-700">
+                    Default Playlist Position
+                  </label>
+                  <select
+                    value={nucleusDefaultPlaylistPosition}
+                    onChange={(e) =>
+                      setNucleusDefaultPlaylistPosition(e.target.value as PlaylistPosition)
+                    }
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="Add to Bottom">Add to Bottom</option>
+                    <option value="Add to Top">Add to Top</option>
+                  </select>
+                </div>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-stone-800">
+                <input
+                  type="checkbox"
+                  checked={nucleusIncludeInPodcastDefault}
+                  onChange={(e) => setNucleusIncludeInPodcastDefault(e.target.checked)}
+                  className="h-4 w-4 rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                />
+                Enable &ldquo;Include in Podcast&rdquo; by default on Nucleus sermons
+              </label>
             </div>
 
             <div>

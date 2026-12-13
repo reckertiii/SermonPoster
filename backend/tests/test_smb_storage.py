@@ -286,13 +286,13 @@ def test_smb_settings_browse_mkdir_and_same_share_pipeline(app_env, tmp_path, mo
     assert seen_yt_bytes["video"] == b"smb-video-bytes"
     assert seen_nuc_bytes["audio"] == b"smb-audio-bytes"
 
-    archived_folder = share_dir / "archive" / "Sermons" / "2026" / "2026-12-13 - SMB Sunday"
+    archived_folder = share_dir / "archive" / "Sermons" / "2026"
     assert archived_folder.is_dir()
-    assert (archived_folder / "2026-12-13 - SMB Sunday - Video.mp4").read_bytes() == b"smb-video-bytes"
-    assert (archived_folder / "2026-12-13 - SMB Sunday - Audio.mp3").read_bytes() == b"smb-audio-bytes"
+    assert (archived_folder / "2026-12-13 - SMB Sunday.mp4").read_bytes() == b"smb-video-bytes"
+    assert (archived_folder / "2026-12-13 - SMB Sunday.mp3").read_bytes() == b"smb-audio-bytes"
     assert not (share_dir / "incoming" / "Sunday" / "sermon.mp4").exists()
     assert not (share_dir / "incoming" / "Sunday" / "sermon.mp3").exists()
-    assert job["archive_dir"] == "smb://nas.local/media/archive/Sermons/2026/2026-12-13 - SMB Sunday"
+    assert job["archive_dir"] == "smb://nas.local/media/archive/Sermons/2026"
     # Temporary staged SMB downloads cleaned up
     assert list(settings.staging_dir.glob(f"{job['id']}_*")) == []
 
@@ -349,9 +349,9 @@ def test_smb_incoming_to_local_archive(app_env, tmp_path, monkeypatch):
     assert res.status_code == 201
     job = _wait_terminal(client, res.json()["id"])
     assert job["status"] == "completed"
-    dest_dir = archive_dir / "2026" / "2026-12-13 - Cross Storage Sermon"
-    assert (dest_dir / "2026-12-13 - Cross Storage Sermon - Video.mp4").read_bytes() == b"v-bytes"
-    assert (dest_dir / "2026-12-13 - Cross Storage Sermon - Audio.mp3").read_bytes() == b"a-bytes"
+    dest_dir = archive_dir / "2026"
+    assert (dest_dir / "2026-12-13 - Cross Storage Sermon.mp4").read_bytes() == b"v-bytes"
+    assert (dest_dir / "2026-12-13 - Cross Storage Sermon.mp3").read_bytes() == b"a-bytes"
     assert not (share_dir / "drop" / "vid.mp4").exists()
     assert not (share_dir / "drop" / "aud.mp3").exists()
 
@@ -408,8 +408,118 @@ def test_local_incoming_to_smb_archive(app_env, tmp_path, monkeypatch):
     assert res.status_code == 201
     job = _wait_terminal(client, res.json()["id"])
     assert job["status"] == "completed"
-    dest = arch_share / "sermons" / "2026" / "2026-12-13 - Local To SMB"
-    assert (dest / "2026-12-13 - Local To SMB - Video.mp4").read_bytes() == b"loc-v"
-    assert (dest / "2026-12-13 - Local To SMB - Audio.mp3").read_bytes() == b"loc-a"
+    dest = arch_share / "sermons" / "2026"
+    assert (dest / "2026-12-13 - Local To SMB.mp4").read_bytes() == b"loc-v"
+    assert (dest / "2026-12-13 - Local To SMB.mp3").read_bytes() == b"loc-a"
     assert not (incoming / "local_vid.mp4").exists()
     assert not (incoming / "local_aud.mp3").exists()
+
+
+def test_smb_separate_video_audio_thumbnail_archives_from_uploads(app_env, tmp_path, monkeypatch):
+    client = app_env["client"]
+    settings = app_env["settings"]
+
+    smb_root = tmp_path / "fake_smb"
+    share_dir = smb_root / "192.168.32.104" / "Grace Cortland"
+    vid_sub = "Worship (Music, Audio)/Online Sermon Video Downloads"
+    aud_sub = "Worship (Music, Audio)/Online Sermon Audio Downloads"
+    thm_sub = "Worship (Music, Audio)/Online Sermon Thumbnails"
+    (share_dir / vid_sub).mkdir(parents=True, exist_ok=True)
+    (share_dir / aud_sub).mkdir(parents=True, exist_ok=True)
+    (share_dir / thm_sub).mkdir(parents=True, exist_ok=True)
+    _install_fake_smb(monkeypatch, smb_root)
+
+    client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin-test-pass"},
+    )
+    put_res = client.put(
+        "/api/settings",
+        json={
+            "archive_storage_type": "smb",
+            "archive_smb_host": "192.168.32.104",
+            "archive_smb_share": "Grace Cortland",
+            "archive_video_smb_path": vid_sub,
+            "archive_audio_smb_path": aud_sub,
+            "archive_thumbnail_smb_path": thm_sub,
+        },
+    )
+    assert put_res.status_code == 200
+    body = put_res.json()
+    assert body["effective_archive_video_dir"] == f"smb://192.168.32.104/Grace Cortland/{vid_sub}"
+    assert body["effective_archive_audio_dir"] == f"smb://192.168.32.104/Grace Cortland/{aud_sub}"
+    assert (
+        body["effective_archive_thumbnail_dir"]
+        == f"smb://192.168.32.104/Grace Cortland/{thm_sub}"
+    )
+
+    monkeypatch.setattr(
+        youtube_service,
+        "upload_video",
+        lambda *a, **kw: {
+            "video_id": "smb_sep_1",
+            "url": "https://www.youtube.com/watch?v=smb_sep_1",
+            "studio_url": "",
+        },
+    )
+
+    async def fake_nuc(*a, **kw):
+        return {"sermon_url": "https://app.nucleus.church/sermons/smb-sep", "screenshots": []}
+
+    monkeypatch.setattr(nucleus_service, "publish_sermon", fake_nuc)
+
+    up_v = client.post(
+        "/api/files/upload",
+        data={"category": "video"},
+        files={"file": ("sunday.mp4", b"mp4-upload-bytes", "video/mp4")},
+    ).json()
+    up_a = client.post(
+        "/api/files/upload",
+        data={"category": "audio"},
+        files={"file": ("sunday.m4a", b"m4a-upload-bytes", "audio/mp4")},
+    ).json()
+    up_t = client.post(
+        "/api/files/upload",
+        data={"category": "thumbnail"},
+        files={"file": ("thumb.png", b"png-upload-bytes", "image/png")},
+    ).json()
+
+    job_res = client.post(
+        "/api/jobs",
+        json={
+            "title": "Busy & Distracted",
+            "sermon_date": "2026-12-13",
+            "speaker_name": "Katie Stevens",
+            "video_source": "upload",
+            "video_ref": up_v["staging_path"],
+            "audio_source": "upload",
+            "audio_ref": up_a["staging_path"],
+            "thumbnail_ref": up_t["staging_path"],
+        },
+    )
+    assert job_res.status_code == 201
+    job = _wait_terminal(client, job_res.json()["id"])
+    assert job["status"] == "completed"
+
+    assert (share_dir / vid_sub / "2026" / "2026-12-13 - Busy & Distracted.mp4").read_bytes() == (
+        b"mp4-upload-bytes"
+    )
+    assert (share_dir / aud_sub / "2026" / "2026-12-13 - Busy & Distracted.m4a").read_bytes() == (
+        b"m4a-upload-bytes"
+    )
+    assert (share_dir / thm_sub / "2026" / "2026-12-13 - Busy & Distracted.png").read_bytes() == (
+        b"png-upload-bytes"
+    )
+    assert (
+        job["archive_video_path"]
+        == f"smb://192.168.32.104/Grace Cortland/{vid_sub}/2026/2026-12-13 - Busy & Distracted.mp4"
+    )
+    assert (
+        job["archive_audio_path"]
+        == f"smb://192.168.32.104/Grace Cortland/{aud_sub}/2026/2026-12-13 - Busy & Distracted.m4a"
+    )
+    assert (
+        job["archive_thumbnail_path"]
+        == f"smb://192.168.32.104/Grace Cortland/{thm_sub}/2026/2026-12-13 - Busy & Distracted.png"
+    )
+    assert list(settings.staging_dir.glob("*")) == []

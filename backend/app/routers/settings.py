@@ -34,11 +34,29 @@ def get_public_settings(
     vis = get_setting("youtube_default_visibility", cfg) or "private"
     if vis not in ("private", "unlisted", "public"):
         vis = "private"
+    nuc_priv = (get_setting("nucleus_default_privacy", cfg) or "public").strip().lower()
+    if nuc_priv not in ("public", "hidden", "private"):
+        nuc_priv = "public"
+    nuc_time = (get_setting("nucleus_default_service_time", cfg) or "09:00").strip() or "09:00"
+    nuc_ver = (get_setting("nucleus_default_bible_version", cfg) or "NIV").strip() or "NIV"
+    nuc_pos = (
+        get_setting("nucleus_default_playlist_position", cfg) or "Add to Bottom"
+    ).strip()
+    if nuc_pos not in ("Add to Bottom", "Add to Top"):
+        nuc_pos = "Add to Bottom"
+    nuc_pod = (
+        get_setting("nucleus_include_in_podcast_default", cfg) or "true"
+    ).strip().lower() != "false"
     return PublicSettingsResponse(
         church_name=church_name,
         footer_template=footer_template,
         youtube_default_visibility=vis,  # type: ignore[arg-type]
         default_sermon_date=most_recent_sunday(),
+        nucleus_default_privacy=nuc_priv,  # type: ignore[arg-type]
+        nucleus_default_service_time=nuc_time,
+        nucleus_default_bible_version=nuc_ver,
+        nucleus_default_playlist_position=nuc_pos,  # type: ignore[arg-type]
+        nucleus_include_in_podcast_default=nuc_pod,
     )
 
 
@@ -80,6 +98,44 @@ def update_admin_settings(
         set_setting(
             "nucleus_password", payload.nucleus_password, is_encrypted=True, settings=cfg
         )
+    if payload.nucleus_default_privacy is not None:
+        set_setting(
+            "nucleus_default_privacy",
+            payload.nucleus_default_privacy,
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.nucleus_default_service_time is not None:
+        hh_str, mm_str = payload.nucleus_default_service_time.split(":", 1)
+        if not (0 <= int(hh_str) <= 23 and 0 <= int(mm_str) <= 59):
+            raise HTTPException(status_code=400, detail="Invalid service time (must be HH:MM).")
+        set_setting(
+            "nucleus_default_service_time",
+            payload.nucleus_default_service_time,
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.nucleus_default_bible_version is not None:
+        set_setting(
+            "nucleus_default_bible_version",
+            payload.nucleus_default_bible_version.strip() or "NIV",
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.nucleus_default_playlist_position is not None:
+        set_setting(
+            "nucleus_default_playlist_position",
+            payload.nucleus_default_playlist_position,
+            is_encrypted=False,
+            settings=cfg,
+        )
+    if payload.nucleus_include_in_podcast_default is not None:
+        set_setting(
+            "nucleus_include_in_podcast_default",
+            "true" if payload.nucleus_include_in_podcast_default else "false",
+            is_encrypted=False,
+            settings=cfg,
+        )
     if payload.youtube_client_id is not None:
         set_setting(
             "youtube_client_id", payload.youtube_client_id.strip(), is_encrypted=False, settings=cfg
@@ -102,17 +158,24 @@ def update_admin_settings(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             set_setting("incoming_dir", str(resolved_inc), is_encrypted=False, settings=cfg)
-    if payload.archive_dir is not None:
-        raw_arch = payload.archive_dir.strip()
-        if not raw_arch:
-            set_setting("archive_dir", "", is_encrypted=False, settings=cfg)
-        else:
-            try:
-                resolved_arch = storage.validate_storage_dir(raw_arch, cfg)
-                resolved_arch.mkdir(parents=True, exist_ok=True)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            set_setting("archive_dir", str(resolved_arch), is_encrypted=False, settings=cfg)
+    for dir_key in (
+        "archive_dir",
+        "archive_video_dir",
+        "archive_audio_dir",
+        "archive_thumbnail_dir",
+    ):
+        raw_arch = getattr(payload, dir_key, None)
+        if raw_arch is not None:
+            raw_clean = raw_arch.strip()
+            if not raw_clean:
+                set_setting(dir_key, "", is_encrypted=False, settings=cfg)
+            else:
+                try:
+                    resolved_arch = storage.validate_storage_dir(raw_clean, cfg)
+                    resolved_arch.mkdir(parents=True, exist_ok=True)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                set_setting(dir_key, str(resolved_arch), is_encrypted=False, settings=cfg)
 
     for prefix in ("incoming", "archive"):
         stype = getattr(payload, f"{prefix}_storage_type", None)
@@ -154,6 +217,20 @@ def update_admin_settings(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             set_setting(f"{prefix}_smb_path", norm_path, is_encrypted=False, settings=cfg)
 
+        if prefix == "archive":
+            for sub_key in (
+                "archive_video_smb_path",
+                "archive_audio_smb_path",
+                "archive_thumbnail_smb_path",
+            ):
+                sub_val = getattr(payload, sub_key, None)
+                if sub_val is not None:
+                    try:
+                        norm_sub = smb_storage.normalize_smb_subpath(sub_val)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    set_setting(sub_key, norm_sub, is_encrypted=False, settings=cfg)
+
         smb_user = getattr(payload, f"{prefix}_smb_username", None)
         if smb_user is not None:
             set_setting(
@@ -181,8 +258,14 @@ def get_storage_roots(
         "roots": storage.list_storage_roots(cfg),
         "incoming_dir": masked["incoming_dir"],
         "archive_dir": masked["archive_dir"],
+        "archive_video_dir": masked["archive_video_dir"],
+        "archive_audio_dir": masked["archive_audio_dir"],
+        "archive_thumbnail_dir": masked["archive_thumbnail_dir"],
         "effective_incoming_dir": masked["effective_incoming_dir"],
         "effective_archive_dir": masked["effective_archive_dir"],
+        "effective_archive_video_dir": masked["effective_archive_video_dir"],
+        "effective_archive_audio_dir": masked["effective_archive_audio_dir"],
+        "effective_archive_thumbnail_dir": masked["effective_archive_thumbnail_dir"],
         "storage_root_dir": masked["storage_root_dir"],
         "incoming_storage_type": masked["incoming_storage_type"],
         "archive_storage_type": masked["archive_storage_type"],

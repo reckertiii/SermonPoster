@@ -74,15 +74,44 @@ def get_effective_incoming_dir(settings: Settings | None = None) -> Path:
     return cfg.incoming_dir.resolve()
 
 
-def get_effective_archive_dir(settings: Settings | None = None) -> Path:
+def _resolve_optional_archive_dir(
+    setting_key: str,
+    fallback_dir: Path | None,
+    settings: Settings | None = None,
+) -> Path | None:
     cfg = settings or get_settings()
-    override = get_setting("archive_dir", cfg).strip()
+    override = get_setting(setting_key, cfg).strip()
     if override:
         try:
             return validate_storage_dir(override, cfg)
         except ValueError:
             pass
-    return cfg.archive_dir.resolve()
+    return fallback_dir
+
+
+def get_effective_archive_dir(settings: Settings | None = None) -> Path:
+    cfg = settings or get_settings()
+    resolved = _resolve_optional_archive_dir("archive_dir", cfg.archive_dir.resolve(), cfg)
+    return resolved if resolved is not None else cfg.archive_dir.resolve()
+
+
+def get_effective_archive_video_dir(settings: Settings | None = None) -> Path:
+    cfg = settings or get_settings()
+    fallback = get_effective_archive_dir(cfg)
+    resolved = _resolve_optional_archive_dir("archive_video_dir", fallback, cfg)
+    return resolved if resolved is not None else fallback
+
+
+def get_effective_archive_audio_dir(settings: Settings | None = None) -> Path:
+    cfg = settings or get_settings()
+    fallback = get_effective_archive_dir(cfg)
+    resolved = _resolve_optional_archive_dir("archive_audio_dir", fallback, cfg)
+    return resolved if resolved is not None else fallback
+
+
+def get_effective_archive_thumbnail_dir(settings: Settings | None = None) -> Path | None:
+    cfg = settings or get_settings()
+    return _resolve_optional_archive_dir("archive_thumbnail_dir", None, cfg)
 
 
 def list_storage_roots(settings: Settings | None = None) -> list[dict[str, object]]:
@@ -312,14 +341,33 @@ async def save_streaming_upload(
     }
 
 
+def _move_into_year_folder(
+    src_path: Path,
+    archive_root: Path,
+    year: str,
+    base_name: str,
+) -> Path:
+    year_dir = archive_root / year
+    year_dir.mkdir(parents=True, exist_ok=True)
+    ext = src_path.suffix
+    dest = year_dir / f"{base_name}{ext}"
+    suffix_num = 2
+    while dest.exists():
+        dest = year_dir / f"{base_name} ({suffix_num}){ext}"
+        suffix_num += 1
+    shutil.move(str(src_path), str(dest))
+    return dest
+
+
 def archive_sermon_media(
     sermon_date: str,
     title: str,
     video_path: Path,
     audio_path: Path,
     settings: Settings | None = None,
-) -> tuple[Path, Path, Path]:
-    """Move & rename video and audio into {archive_dir}/YYYY/YYYY-MM-DD - Title/."""
+    thumbnail_path: Path | None = None,
+) -> tuple[Path, Path, Path, Path | None]:
+    """Move & rename video, audio, and optional thumbnail into <root>/YYYY/YYYY-MM-DD - Title.<ext>."""
     cfg = settings or get_settings()
     cfg.ensure_directories()
 
@@ -330,25 +378,21 @@ def archive_sermon_media(
 
     year = sermon_date.split("-", 1)[0]
     safe_title = sanitize_filename(title)
-    base_folder_name = f"{sermon_date} - {safe_title}"
-    archive_root = get_effective_archive_dir(cfg)
-    year_dir = archive_root / year
-    year_dir.mkdir(parents=True, exist_ok=True)
+    base_name = f"{sermon_date} - {safe_title}"
 
-    target_dir = year_dir / base_folder_name
-    suffix_num = 2
-    while target_dir.exists():
-        target_dir = year_dir / f"{base_folder_name} ({suffix_num})"
-        suffix_num += 1
-    target_dir.mkdir(parents=False, exist_ok=False)
+    video_dest = _move_into_year_folder(
+        video_path, get_effective_archive_video_dir(cfg), year, base_name
+    )
+    audio_dest = _move_into_year_folder(
+        audio_path, get_effective_archive_audio_dir(cfg), year, base_name
+    )
 
-    video_dest = target_dir / f"{base_folder_name} - Video{video_path.suffix}"
-    audio_dest = target_dir / f"{base_folder_name} - Audio{audio_path.suffix}"
+    thumb_dest: Path | None = None
+    thumb_root = get_effective_archive_thumbnail_dir(cfg)
+    if thumb_root is not None and thumbnail_path is not None and thumbnail_path.is_file():
+        thumb_dest = _move_into_year_folder(thumbnail_path, thumb_root, year, base_name)
 
-    shutil.move(str(video_path), str(video_dest))
-    shutil.move(str(audio_path), str(audio_dest))
-
-    return target_dir, video_dest, audio_dest
+    return video_dest.parent, video_dest, audio_dest, thumb_dest
 
 
 def cleanup_staging_file(path_str: str | None, settings: Settings | None = None) -> None:

@@ -1,4 +1,19 @@
 export type UserRole = 'admin' | 'volunteer'
+export type NucleusPrivacy = 'public' | 'hidden' | 'private'
+export type PlaylistPosition = 'Add to Bottom' | 'Add to Top'
+
+export interface SpeakerInput {
+  name: string
+  title: string
+  is_guest: boolean
+}
+
+export interface ScriptureRef {
+  version: string
+  book: string
+  chapter: string
+  verse: string
+}
 
 export interface User {
   id: number
@@ -55,6 +70,11 @@ export interface PublicSettings {
   footer_template: string
   youtube_default_visibility: 'private' | 'unlisted' | 'public'
   default_sermon_date: string
+  nucleus_default_privacy: NucleusPrivacy
+  nucleus_default_service_time: string
+  nucleus_default_bible_version: string
+  nucleus_default_playlist_position: PlaylistPosition
+  nucleus_include_in_podcast_default: boolean
 }
 
 export interface AdminSettings {
@@ -64,13 +84,24 @@ export interface AdminSettings {
   nucleus_url: string
   nucleus_email: string
   has_nucleus_password: boolean
+  nucleus_default_privacy: NucleusPrivacy
+  nucleus_default_service_time: string
+  nucleus_default_bible_version: string
+  nucleus_default_playlist_position: PlaylistPosition
+  nucleus_include_in_podcast_default: boolean
   youtube_client_id: string
   has_youtube_client_secret: boolean
   has_youtube_token: boolean
   incoming_dir: string
   archive_dir: string
+  archive_video_dir: string
+  archive_audio_dir: string
+  archive_thumbnail_dir: string
   effective_incoming_dir: string
   effective_archive_dir: string
+  effective_archive_video_dir: string
+  effective_archive_audio_dir: string
+  effective_archive_thumbnail_dir: string
   storage_root_dir: string
   incoming_storage_type: 'local' | 'smb'
   incoming_smb_host: string
@@ -85,6 +116,9 @@ export interface AdminSettings {
   archive_smb_port: string
   archive_smb_share: string
   archive_smb_path: string
+  archive_video_smb_path: string
+  archive_audio_smb_path: string
+  archive_thumbnail_smb_path: string
   archive_smb_username: string
   has_archive_smb_password: boolean
   archive_smb_domain: string
@@ -118,8 +152,14 @@ export interface StorageRootsResponse {
   roots: StorageRootItem[]
   incoming_dir: string
   archive_dir: string
+  archive_video_dir?: string
+  archive_audio_dir?: string
+  archive_thumbnail_dir?: string
   effective_incoming_dir: string
   effective_archive_dir: string
+  effective_archive_video_dir?: string
+  effective_archive_audio_dir?: string
+  effective_archive_thumbnail_dir?: string
   storage_root_dir: string
   incoming_storage_type?: 'local' | 'smb'
   archive_storage_type?: 'local' | 'smb'
@@ -147,15 +187,22 @@ export interface SermonJob {
   progress_percent: number
   title: string
   sermon_date: string
+  sermon_time: string
   speaker_name: string
   speaker_title: string
+  speakers: SpeakerInput[]
   is_guest_speaker: boolean
   scripture: string
+  scriptures: ScriptureRef[]
+  topics: string[]
   description: string
   playlist_id: string
   playlist_name: string
   create_new_playlist: boolean
   visibility: 'private' | 'unlisted' | 'public'
+  nucleus_privacy: NucleusPrivacy
+  nucleus_playlist_position: PlaylistPosition
+  nucleus_include_in_podcast: boolean
   video_source: 'incoming' | 'upload'
   video_path: string
   audio_source: 'incoming' | 'upload'
@@ -174,6 +221,7 @@ export interface SermonJob {
   archive_dir: string
   archive_video_path: string
   archive_audio_path: string
+  archive_thumbnail_path: string
   archive_error: string
   logs: JobLogEntry[]
   screenshots: string[]

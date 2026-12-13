@@ -3,8 +3,8 @@
 A self-hosted TrueNAS SCALE web application for **Grace Christian Fellowship Cortland** to publish weekly sermons in one workflow:
 
 1. **YouTube Upload (YouTube Data API v3):** Resumable multi-GB video upload, custom thumbnail upload, live playlist sync & inline playlist creation, and formatted title/description generation.
-2. **Nucleus Sermons Publish (`app.nucleus.church` via Playwright):** Headless Chromium automation that fills sermon metadata, speaker, series, YouTube URL, audio file, and optional thumbnail, with debug screenshots and a **Retry Nucleus Only** button if anything ever needs adjustment.
-3. **TrueNAS Archive:** Moves and renames both the sermon video and audio into `/archive/YYYY/YYYY-MM-DD - Sermon Title/`.
+2. **Nucleus Sermons Publish (`app.nucleus.church` via Playwright):** Headless Chromium automation that walks the Nucleus creation wizard (Title, Description, multiple Speakers entered as plain names, Date & Service Time, Privacy, Playlist & Position) and fills Sermon Info & Media (YouTube Video URL, Audio file, Thumbnail, Include in Podcast, structured Bible Scripture references, Topics), then confirms **Publish**, with debug screenshots and a **Retry Nucleus Only** button.
+3. **Server Archive (Local or SMB):** Saves uploaded video (`.mp4`/`.mov`), audio (`.m4a`/`.mp3`), and optional thumbnail images directly from your computer into separate **Video**, **Audio**, and optional **Thumbnail** archive folders using `<Folder>/YYYY/YYYY-MM-DD - Sermon Title.<ext>`.
 
 ---
 
@@ -24,7 +24,7 @@ A self-hosted TrueNAS SCALE web application for **Grace Christian Fellowship Cor
 
 ## Key Admin Features
 
-- **Local & SMB Storage:** Under **Admin Settings → Storage (Local & SMB)**, both **Incoming** and **Archive** can independently point to mounted TrueNAS pool folders or directly to SMB network shares (with connection testing, folder browsing, and subfolder creation).
+- **Local & SMB Storage (Separate Video / Audio / Thumbnail Archives):** Under **Admin Settings → Storage (Local & SMB)**, configure separate archive destinations for **Video**, **Audio**, and optional **Thumbnail** files on either mounted TrueNAS pool folders or directly on an SMB network share (with connection testing, folder browsing, and subfolder creation). Uploading from the local computer is the default on the Upload Sermon form, with `.m4a` and `.mp3` audio support.
 - **Speaker Titles vs. Nucleus Names:** Under **Admin Settings → Speakers**, assign an optional title (e.g., `Pastor`, `Dr.`) alongside each speaker's plain name. YouTube descriptions include the full `Title + Name`, while Nucleus automation receives only the plain `Name`.
 - **Users & Passwords:** Under **Admin Settings → Users & Passwords**, admins can create new `admin` or `volunteer` accounts, change roles, reset passwords, and delete accounts.
 

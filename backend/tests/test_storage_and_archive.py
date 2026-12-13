@@ -191,7 +191,113 @@ def test_configurable_storage_roots_mkdir_browse_and_switch(app_env, monkeypatch
         time.sleep(0.05)
 
     assert job is not None and job["status"] == "completed"
-    expected_folder = custom_arch / "2026" / "2026-10-04 - Pool Storage Sermon"
-    assert expected_folder.is_dir()
-    assert (expected_folder / "2026-10-04 - Pool Storage Sermon - Video.mp4").is_file()
-    assert (expected_folder / "2026-10-04 - Pool Storage Sermon - Audio.mp3").is_file()
+    year_folder = custom_arch / "2026"
+    assert year_folder.is_dir()
+    assert (year_folder / "2026-10-04 - Pool Storage Sermon.mp4").is_file()
+    assert (year_folder / "2026-10-04 - Pool Storage Sermon.mp3").is_file()
+
+
+def test_separate_local_video_audio_thumbnail_archives(app_env, monkeypatch):
+    import time
+    from app.services import nucleus as nucleus_service
+    from app.services import youtube as youtube_service
+
+    client = app_env["client"]
+    storage_root: Path = app_env["storage_root_dir"]
+    vid_dir = (storage_root / "video_arch").resolve()
+    aud_dir = (storage_root / "audio_arch").resolve()
+    thm_dir = (storage_root / "thumb_arch").resolve()
+    vid_dir.mkdir(parents=True, exist_ok=True)
+    aud_dir.mkdir(parents=True, exist_ok=True)
+    thm_dir.mkdir(parents=True, exist_ok=True)
+
+    client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "admin-test-pass"},
+    )
+    put_res = client.put(
+        "/api/settings",
+        json={
+            "archive_storage_type": "local",
+            "archive_video_dir": str(vid_dir),
+            "archive_audio_dir": str(aud_dir),
+            "archive_thumbnail_dir": str(thm_dir),
+        },
+    )
+    assert put_res.status_code == 200
+    assert put_res.json()["effective_archive_video_dir"] == str(vid_dir)
+    assert put_res.json()["effective_archive_audio_dir"] == str(aud_dir)
+    assert put_res.json()["effective_archive_thumbnail_dir"] == str(thm_dir)
+
+    monkeypatch.setattr(
+        youtube_service,
+        "upload_video",
+        lambda *a, **kw: {
+            "video_id": "sep_v1",
+            "url": "https://www.youtube.com/watch?v=sep_v1",
+            "studio_url": "",
+        },
+    )
+
+    async def fake_nuc(*a, **kw):
+        return {"sermon_url": "https://app.nucleus.church/sermons/sep", "screenshots": []}
+
+    monkeypatch.setattr(nucleus_service, "publish_sermon", fake_nuc)
+
+    def _run_upload_job() -> dict:
+        up_v = client.post(
+            "/api/files/upload",
+            data={"category": "video"},
+            files={"file": ("service.mp4", b"vid-bytes", "video/mp4")},
+        ).json()
+        up_a = client.post(
+            "/api/files/upload",
+            data={"category": "audio"},
+            files={"file": ("service.m4a", b"m4a-bytes", "audio/mp4")},
+        ).json()
+        up_t = client.post(
+            "/api/files/upload",
+            data={"category": "thumbnail"},
+            files={"file": ("cover.jpg", b"thumb-bytes", "image/jpeg")},
+        ).json()
+        res = client.post(
+            "/api/jobs",
+            json={
+                "title": "Fruit Of The Spirit",
+                "sermon_date": "2026-12-13",
+                "speaker_name": "Kristy Harrison",
+                "video_source": "upload",
+                "video_ref": up_v["staging_path"],
+                "audio_source": "upload",
+                "audio_ref": up_a["staging_path"],
+                "thumbnail_ref": up_t["staging_path"],
+            },
+        )
+        assert res.status_code == 201
+        job_id = res.json()["id"]
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            cur = client.get(f"/api/jobs/{job_id}").json()
+            if cur["status"] in ("completed", "failed"):
+                return cur
+            time.sleep(0.05)
+        raise AssertionError("Timed out")
+
+    job1 = _run_upload_job()
+    assert job1["status"] == "completed"
+    v1 = vid_dir / "2026" / "2026-12-13 - Fruit Of The Spirit.mp4"
+    a1 = aud_dir / "2026" / "2026-12-13 - Fruit Of The Spirit.m4a"
+    t1 = thm_dir / "2026" / "2026-12-13 - Fruit Of The Spirit.jpg"
+    assert v1.read_bytes() == b"vid-bytes"
+    assert a1.read_bytes() == b"m4a-bytes"
+    assert t1.read_bytes() == b"thumb-bytes"
+    assert job1["archive_video_path"] == str(v1)
+    assert job1["archive_audio_path"] == str(a1)
+    assert job1["archive_thumbnail_path"] == str(t1)
+
+    # Second upload with same date & title appends (2) collision suffix per folder
+    job2 = _run_upload_job()
+    assert job2["status"] == "completed"
+    assert (vid_dir / "2026" / "2026-12-13 - Fruit Of The Spirit (2).mp4").is_file()
+    assert (aud_dir / "2026" / "2026-12-13 - Fruit Of The Spirit (2).m4a").is_file()
+    assert (thm_dir / "2026" / "2026-12-13 - Fruit Of The Spirit (2).jpg").is_file()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, timedelta
+from typing import Any
 
 DEFAULT_CHURCH_NAME = "Grace Christian Fellowship Cortland"
 
@@ -31,6 +32,57 @@ def format_speaker_display(name: str, title: str = "") -> str:
     if clean_name.lower().startswith(f"{clean_title.lower()} "):
         return clean_name
     return f"{clean_title} {clean_name}"
+
+
+def format_speakers_display(speakers: list[dict[str, Any]]) -> str:
+    """Format one or more speakers (with optional titles) for YouTube display."""
+    formatted = [
+        format_speaker_display(str(s.get("name") or ""), str(s.get("title") or ""))
+        for s in speakers
+    ]
+    names = [n for n in formatted if n]
+    if not names:
+        return ""
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} & {names[1]}"
+    return f"{', '.join(names[:-1])} & {names[-1]}"
+
+
+def format_scriptures_youtube(scriptures: list[dict[str, Any]]) -> str:
+    """Format structured scripture references as 'Book Chapter:Verse; ...'."""
+    parts: list[str] = []
+    for ref in scriptures:
+        book = str(ref.get("book") or "").strip()
+        chapter = str(ref.get("chapter") or "").strip()
+        verse = str(ref.get("verse") or "").strip()
+        if not book or not chapter:
+            continue
+        parts.append(f"{book} {chapter}:{verse}" if verse else f"{book} {chapter}")
+    return "; ".join(parts)
+
+
+def format_date_nucleus(date_iso: str) -> str:
+    """Format YYYY-MM-DD as zero-padded MM/DD/YYYY for Nucleus Sermons."""
+    parsed = date.fromisoformat(date_iso.strip())
+    return f"{parsed.month:02d}/{parsed.day:02d}/{parsed.year}"
+
+
+def format_time_nucleus(time_24h: str) -> tuple[str, str]:
+    """Convert 24-hour HH:MM into 12-hour (hh:mm, 'am'|'pm') for Nucleus."""
+    raw = (time_24h or "").strip()
+    try:
+        hour_str, minute_str = raw.split(":", 1)
+        hour = int(hour_str)
+        minute = int(minute_str)
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError
+    except ValueError:
+        hour, minute = 9, 0
+    meridiem = "pm" if hour >= 12 else "am"
+    hour12 = hour % 12 or 12
+    return f"{hour12:02d}:{minute:02d}", meridiem
 
 
 def most_recent_sunday(today: date | None = None) -> str:
@@ -76,10 +128,13 @@ def render_youtube_description(
     scripture: str = "",
     footer: str = DEFAULT_FOOTER_TEMPLATE,
     speaker_title: str = "",
+    speakers: list[dict[str, Any]] | None = None,
+    scriptures: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render the YouTube video description matching GCF Youtube Format.txt."""
     formatted_date = format_date_youtube(date_iso)
-    display_speaker = format_speaker_display(speaker, speaker_title)
+    formatted_speakers = format_speakers_display(speakers) if speakers else ""
+    display_speaker = formatted_speakers or format_speaker_display(speaker, speaker_title)
     header_block = f"Speaker: {display_speaker}\nDate: {formatted_date}"
 
     blocks: list[str] = [header_block]
@@ -88,7 +143,8 @@ def render_youtube_description(
     if clean_desc:
         blocks.append(clean_desc)
 
-    clean_scripture = scripture.strip()
+    formatted_scriptures = format_scriptures_youtube(scriptures) if scriptures else ""
+    clean_scripture = formatted_scriptures or scripture.strip()
     if clean_scripture:
         blocks.append(f"Key Scripture: {clean_scripture}")
 

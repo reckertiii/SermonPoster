@@ -132,14 +132,15 @@ def test_happy_path_pipeline_with_thumbnail_and_archive(app_env, monkeypatch):
     assert len(seen_yt_thumb) == 1
     assert len(seen_nuc_thumb) == 1
 
-    # Verify archive structure and NO thumbnail archived
-    sermon_folder = archive_dir / "2026" / "2026-08-30 - A Fruitful Life"
-    assert sermon_folder.is_dir()
-    archived_files = {p.name for p in sermon_folder.iterdir()}
+    # Verify archive structure (<root>/YYYY/YYYY-MM-DD - Title.<ext>) and NO thumbnail archived
+    year_folder = archive_dir / "2026"
+    assert year_folder.is_dir()
+    archived_files = {p.name for p in year_folder.iterdir()}
     assert archived_files == {
-        "2026-08-30 - A Fruitful Life - Video.mp4",
-        "2026-08-30 - A Fruitful Life - Audio.mp3",
+        "2026-08-30 - A Fruitful Life.mp4",
+        "2026-08-30 - A Fruitful Life.mp3",
     }
+    assert job["archive_thumbnail_path"] == ""
     # Incoming video moved out and temp thumbnail cleaned up
     assert not (incoming / "sunday_video.mp4").exists()
     assert not Path(up_thumb["staging_path"]).exists()
@@ -340,7 +341,18 @@ def test_db_migration_adds_speaker_title_columns(tmp_path, monkeypatch):
     get_settings.cache_clear()
 
     assert "title" in spk_cols
-    assert "speaker_title" in job_cols
+    for expected_col in (
+        "speaker_title",
+        "speakers_json",
+        "sermon_time",
+        "nucleus_privacy",
+        "nucleus_playlist_position",
+        "nucleus_include_in_podcast",
+        "scriptures_json",
+        "topics_json",
+        "archive_thumbnail_path",
+    ):
+        assert expected_col in job_cols
 
 
 def test_title_and_description_limits_enforced(app_env):
@@ -453,3 +465,104 @@ def test_youtube_thumbnail_failure_non_fatal_and_chunk_retry(app_env, monkeypatc
     assert "Thumbnail upload failed" in res["thumbnail_warning"]
     assert uploaded_callbacks == [("yt_ok_123", "https://www.youtube.com/watch?v=yt_ok_123")]
     assert len(playlist_added) == 1
+
+
+def test_multi_speaker_structured_scripture_and_nucleus_options(app_env, monkeypatch):
+    client = app_env["client"]
+    incoming: Path = app_env["incoming_dir"]
+    (incoming / "multi_v.mp4").write_bytes(b"video-bytes")
+    (incoming / "multi_a.mp3").write_bytes(b"audio-bytes")
+
+    client.post(
+        "/api/auth/login",
+        json={"username": "volunteer", "password": "volunteer-test-pass"},
+    )
+
+    captured_yt: dict = {}
+    captured_nuc_job: dict = {}
+
+    def fake_yt_upload(
+        video_path,
+        title,
+        description,
+        visibility,
+        playlist_id,
+        thumbnail_path,
+        progress_cb,
+        settings,
+        **kwargs,
+    ):
+        captured_yt["title"] = title
+        captured_yt["description"] = description
+        progress_cb(100, "Done")
+        return {
+            "video_id": "yt_multi_1",
+            "url": "https://www.youtube.com/watch?v=yt_multi_1",
+            "studio_url": "https://studio.youtube.com/video/yt_multi_1/edit",
+        }
+
+    async def fake_nuc_publish(
+        job, audio_path, thumbnail_path, log_cb, screenshot_dir, settings
+    ):
+        captured_nuc_job.update(job)
+        log_cb("Nucleus ok")
+        return {"sermon_url": "https://app.nucleus.church/sermons/multi", "screenshots": []}
+
+    monkeypatch.setattr(youtube_service, "upload_video", fake_yt_upload)
+    monkeypatch.setattr(nucleus_service, "publish_sermon", fake_nuc_publish)
+
+    res = client.post(
+        "/api/jobs",
+        json={
+            "title": "United In Spirit",
+            "sermon_date": "2026-12-13",
+            "sermon_time": "10:30",
+            "speaker_name": "",
+            "speakers": [
+                {"name": "Kristy Harrison", "title": "Pastor", "is_guest": False},
+                {"name": "Katie Stevens", "title": "", "is_guest": True},
+            ],
+            "scriptures": [
+                {"version": "ESV", "book": "Galatians", "chapter": "6", "verse": "7-10"},
+                {"version": "NIV", "book": "Romans", "chapter": "8", "verse": "1-4"},
+            ],
+            "topics": ["Patience", "Holy Spirit", "patience"],
+            "description": "Walking together.",
+            "playlist_id": "pl_series",
+            "playlist_name": "Fruit",
+            "visibility": "private",
+            "nucleus_privacy": "hidden",
+            "nucleus_playlist_position": "Add to Top",
+            "nucleus_include_in_podcast": False,
+            "video_source": "incoming",
+            "video_ref": "multi_v.mp4",
+            "audio_source": "incoming",
+            "audio_ref": "multi_a.mp3",
+        },
+    )
+    assert res.status_code == 201, res.text
+    job_id = res.json()["id"]
+    job = _wait_for_terminal(client, job_id)
+    assert job["status"] == "completed"
+
+    assert "Speaker: Pastor Kristy Harrison & Katie Stevens" in captured_yt["description"]
+    assert "Key Scripture: Galatians 6:7-10; Romans 8:1-4" in captured_yt["description"]
+
+    assert nucleus_service._resolve_speaker_list(captured_nuc_job) == [
+        "Kristy Harrison",
+        "Katie Stevens",
+    ]
+    assert captured_nuc_job["sermon_time"] == "10:30"
+    assert captured_nuc_job["nucleus_privacy"] == "hidden"
+    assert captured_nuc_job["nucleus_playlist_position"] == "Add to Top"
+    assert captured_nuc_job["nucleus_include_in_podcast"] is False
+    assert len(captured_nuc_job["scriptures"]) == 2
+    assert captured_nuc_job["topics"] == ["Patience", "Holy Spirit"]
+
+    assert job["sermon_time"] == "10:30"
+    assert job["nucleus_privacy"] == "hidden"
+    assert job["nucleus_playlist_position"] == "Add to Top"
+    assert job["nucleus_include_in_podcast"] is False
+    assert job["topics"] == ["Patience", "Holy Spirit"]
+    assert len(job["speakers"]) == 2
+    assert len(job["scriptures"]) == 2

@@ -43,15 +43,22 @@ CREATE TABLE IF NOT EXISTS jobs (
     progress_percent INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL,
     sermon_date TEXT NOT NULL,
+    sermon_time TEXT NOT NULL DEFAULT '09:00',
     speaker_name TEXT NOT NULL,
     speaker_title TEXT NOT NULL DEFAULT '',
+    speakers_json TEXT NOT NULL DEFAULT '[]',
     is_guest_speaker INTEGER NOT NULL DEFAULT 0,
     scripture TEXT NOT NULL DEFAULT '',
+    scriptures_json TEXT NOT NULL DEFAULT '[]',
+    topics_json TEXT NOT NULL DEFAULT '[]',
     description TEXT NOT NULL DEFAULT '',
     playlist_id TEXT NOT NULL DEFAULT '',
     playlist_name TEXT NOT NULL DEFAULT '',
     create_new_playlist INTEGER NOT NULL DEFAULT 0,
     visibility TEXT NOT NULL DEFAULT 'private',
+    nucleus_privacy TEXT NOT NULL DEFAULT 'public',
+    nucleus_playlist_position TEXT NOT NULL DEFAULT 'Add to Bottom',
+    nucleus_include_in_podcast INTEGER NOT NULL DEFAULT 1,
     video_source TEXT NOT NULL,
     video_path TEXT NOT NULL,
     audio_source TEXT NOT NULL,
@@ -70,6 +77,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     archive_dir TEXT NOT NULL DEFAULT '',
     archive_video_path TEXT NOT NULL DEFAULT '',
     archive_audio_path TEXT NOT NULL DEFAULT '',
+    archive_thumbnail_path TEXT NOT NULL DEFAULT '',
     archive_error TEXT NOT NULL DEFAULT '',
     logs_json TEXT NOT NULL DEFAULT '[]',
     screenshots_json TEXT NOT NULL DEFAULT '[]',
@@ -86,6 +94,11 @@ DEFAULT_SETTINGS_VALUES: dict[str, tuple[str, bool]] = {
     "nucleus_url": ("https://app.nucleus.church/accounts/sign-in", False),
     "nucleus_email": ("", False),
     "nucleus_password": ("", True),
+    "nucleus_default_privacy": ("public", False),
+    "nucleus_default_service_time": ("09:00", False),
+    "nucleus_default_bible_version": ("NIV", False),
+    "nucleus_default_playlist_position": ("Add to Bottom", False),
+    "nucleus_include_in_podcast_default": ("true", False),
     "youtube_client_id": ("", False),
     "youtube_client_secret": ("", True),
     "youtube_token_json": ("", True),
@@ -107,6 +120,12 @@ DEFAULT_SETTINGS_VALUES: dict[str, tuple[str, bool]] = {
     "archive_smb_username": ("", False),
     "archive_smb_password": ("", True),
     "archive_smb_domain": ("", False),
+    "archive_video_dir": ("", False),
+    "archive_audio_dir": ("", False),
+    "archive_thumbnail_dir": ("", False),
+    "archive_video_smb_path": ("", False),
+    "archive_audio_smb_path": ("", False),
+    "archive_thumbnail_smb_path": ("", False),
 }
 
 
@@ -146,8 +165,20 @@ def init_db(settings: Settings | None = None) -> None:
             conn.execute("ALTER TABLE speakers ADD COLUMN title TEXT NOT NULL DEFAULT ''")
 
         job_cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
-        if "speaker_title" not in job_cols:
-            conn.execute("ALTER TABLE jobs ADD COLUMN speaker_title TEXT NOT NULL DEFAULT ''")
+        job_migrations = [
+            ("speaker_title", "TEXT NOT NULL DEFAULT ''"),
+            ("speakers_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("sermon_time", "TEXT NOT NULL DEFAULT '09:00'"),
+            ("nucleus_privacy", "TEXT NOT NULL DEFAULT 'public'"),
+            ("nucleus_playlist_position", "TEXT NOT NULL DEFAULT 'Add to Bottom'"),
+            ("nucleus_include_in_podcast", "INTEGER NOT NULL DEFAULT 1"),
+            ("scriptures_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("topics_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("archive_thumbnail_path", "TEXT NOT NULL DEFAULT ''"),
+        ]
+        for col_name, col_def in job_migrations:
+            if col_name not in job_cols:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
 
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if user_count == 0:
@@ -278,16 +309,29 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
 
     incoming_override = plain("incoming_dir", "").strip()
     archive_override = plain("archive_dir", "").strip()
+    archive_video_override = plain("archive_video_dir", "").strip()
+    archive_audio_override = plain("archive_audio_dir", "").strip()
+    archive_thumb_override = plain("archive_thumbnail_dir", "").strip()
     incoming_type = plain("incoming_storage_type", "local").strip() or "local"
     archive_type = plain("archive_storage_type", "local").strip() or "local"
 
-    def format_smb_uri(prefix: str) -> str:
+    def format_smb_uri(prefix: str, subpath_override: str | None = None) -> str:
         host = plain(f"{prefix}_smb_host", "").strip()
         share = plain(f"{prefix}_smb_share", "").strip().strip("/\\")
-        sub = plain(f"{prefix}_smb_path", "").replace("\\", "/").strip("/")
+        raw_sub = plain(f"{prefix}_smb_path", "") if subpath_override is None else subpath_override
+        sub = raw_sub.replace("\\", "/").strip("/")
         if not host or not share:
             return "smb://(not configured)"
         return f"smb://{host}/{share}/{sub}" if sub else f"smb://{host}/{share}"
+
+    def resolve_local_archive(override: str, fallback_override: str) -> str:
+        chosen = override or fallback_override
+        return str(Path(chosen).resolve()) if chosen else str(cfg.archive_dir.resolve())
+
+    archive_smb_base = plain("archive_smb_path", "").replace("\\", "/").strip("/")
+    archive_video_smb = plain("archive_video_smb_path", "").replace("\\", "/").strip("/")
+    archive_audio_smb = plain("archive_audio_smb_path", "").replace("\\", "/").strip("/")
+    archive_thumb_smb = plain("archive_thumbnail_smb_path", "").replace("\\", "/").strip("/")
 
     effective_incoming = (
         format_smb_uri("incoming")
@@ -301,12 +345,30 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
     effective_archive = (
         format_smb_uri("archive")
         if archive_type == "smb"
-        else (
-            str(Path(archive_override).resolve())
-            if archive_override
-            else str(cfg.archive_dir.resolve())
-        )
+        else resolve_local_archive(archive_override, "")
     )
+    effective_archive_video = (
+        format_smb_uri("archive", archive_video_smb or archive_smb_base)
+        if archive_type == "smb"
+        else resolve_local_archive(archive_video_override, archive_override)
+    )
+    effective_archive_audio = (
+        format_smb_uri("archive", archive_audio_smb or archive_smb_base)
+        if archive_type == "smb"
+        else resolve_local_archive(archive_audio_override, archive_override)
+    )
+    effective_archive_thumbnail = (
+        (format_smb_uri("archive", archive_thumb_smb) if archive_thumb_smb else "")
+        if archive_type == "smb"
+        else (str(Path(archive_thumb_override).resolve()) if archive_thumb_override else "")
+    )
+
+    nuc_priv = plain("nucleus_default_privacy", "public").strip().lower()
+    if nuc_priv not in ("public", "hidden", "private"):
+        nuc_priv = "public"
+    nuc_pos = plain("nucleus_default_playlist_position", "Add to Bottom").strip()
+    if nuc_pos not in ("Add to Bottom", "Add to Top"):
+        nuc_pos = "Add to Bottom"
 
     return {
         "church_name": plain("church_name", DEFAULT_CHURCH_NAME),
@@ -315,13 +377,26 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
         "nucleus_url": plain("nucleus_url", "https://app.nucleus.church/accounts/sign-in"),
         "nucleus_email": plain("nucleus_email", ""),
         "has_nucleus_password": has_secret("nucleus_password"),
+        "nucleus_default_privacy": nuc_priv,
+        "nucleus_default_service_time": plain("nucleus_default_service_time", "09:00") or "09:00",
+        "nucleus_default_bible_version": plain("nucleus_default_bible_version", "NIV") or "NIV",
+        "nucleus_default_playlist_position": nuc_pos,
+        "nucleus_include_in_podcast_default": (
+            plain("nucleus_include_in_podcast_default", "true").strip().lower() != "false"
+        ),
         "youtube_client_id": plain("youtube_client_id", ""),
         "has_youtube_client_secret": has_secret("youtube_client_secret"),
         "has_youtube_token": has_secret("youtube_token_json"),
         "incoming_dir": incoming_override,
         "archive_dir": archive_override,
+        "archive_video_dir": archive_video_override,
+        "archive_audio_dir": archive_audio_override,
+        "archive_thumbnail_dir": archive_thumb_override,
         "effective_incoming_dir": effective_incoming,
         "effective_archive_dir": effective_archive,
+        "effective_archive_video_dir": effective_archive_video,
+        "effective_archive_audio_dir": effective_archive_audio,
+        "effective_archive_thumbnail_dir": effective_archive_thumbnail,
         "storage_root_dir": str(cfg.storage_root_dir.resolve()),
         "incoming_storage_type": incoming_type,
         "incoming_smb_host": plain("incoming_smb_host", ""),
@@ -336,6 +411,9 @@ def get_all_settings_masked(settings: Settings | None = None) -> dict[str, Any]:
         "archive_smb_port": plain("archive_smb_port", "445") or "445",
         "archive_smb_share": plain("archive_smb_share", ""),
         "archive_smb_path": plain("archive_smb_path", ""),
+        "archive_video_smb_path": archive_video_smb,
+        "archive_audio_smb_path": archive_audio_smb,
+        "archive_thumbnail_smb_path": archive_thumb_smb,
         "archive_smb_username": plain("archive_smb_username", ""),
         "has_archive_smb_password": has_secret("archive_smb_password"),
         "archive_smb_domain": plain("archive_smb_domain", ""),
@@ -346,6 +424,25 @@ def row_to_job_dict(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["is_guest_speaker"] = bool(data["is_guest_speaker"])
     data["create_new_playlist"] = bool(data["create_new_playlist"])
+    data["nucleus_include_in_podcast"] = bool(data.get("nucleus_include_in_podcast", 1))
+    data["sermon_time"] = data.get("sermon_time") or "09:00"
+    data["nucleus_privacy"] = data.get("nucleus_privacy") or "public"
+    data["nucleus_playlist_position"] = (
+        data.get("nucleus_playlist_position") or "Add to Bottom"
+    )
+    data["archive_thumbnail_path"] = data.get("archive_thumbnail_path") or ""
+    speakers = _safe_load_json_list(data.pop("speakers_json", "[]"))
+    if not speakers and data.get("speaker_name"):
+        speakers = [
+            {
+                "name": data["speaker_name"],
+                "title": data.get("speaker_title", ""),
+                "is_guest": bool(data["is_guest_speaker"]),
+            }
+        ]
+    data["speakers"] = speakers
+    data["scriptures"] = _safe_load_json_list(data.pop("scriptures_json", "[]"))
+    data["topics"] = _safe_load_json_list(data.pop("topics_json", "[]"))
     data["logs"] = _safe_load_json_list(data.pop("logs_json", "[]"))
     data["screenshots"] = _safe_load_json_list(data.pop("screenshots_json", "[]"))
     return data

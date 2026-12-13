@@ -19,6 +19,7 @@ from app.template_engine import (
     DEFAULT_FOOTER_TEMPLATE,
     YOUTUBE_DESCRIPTION_LIMIT,
     YOUTUBE_TITLE_LIMIT,
+    format_scriptures_youtube,
     render_youtube_description,
     render_youtube_title,
 )
@@ -72,6 +73,69 @@ async def create_job(
             detail="Video and Audio cannot point to the exact same file.",
         )
 
+    speakers_list: list[dict[str, object]] = []
+    if payload.speakers:
+        for spk in payload.speakers:
+            clean_name = spk.name.strip()
+            if clean_name:
+                speakers_list.append(
+                    {
+                        "name": clean_name,
+                        "title": spk.title.strip(),
+                        "is_guest": bool(spk.is_guest),
+                    }
+                )
+    elif payload.speaker_name.strip():
+        speakers_list.append(
+            {
+                "name": payload.speaker_name.strip(),
+                "title": payload.speaker_title.strip(),
+                "is_guest": bool(payload.is_guest_speaker),
+            }
+        )
+    if not speakers_list:
+        raise HTTPException(status_code=400, detail="At least one speaker is required.")
+
+    primary_speaker_name = (
+        str(speakers_list[0]["name"])
+        if len(speakers_list) == 1
+        else ", ".join(str(s["name"]) for s in speakers_list)
+    )
+    primary_speaker_title = str(speakers_list[0]["title"]) if len(speakers_list) == 1 else ""
+    any_guest = any(bool(s["is_guest"]) for s in speakers_list)
+
+    scriptures_list: list[dict[str, str]] = []
+    for ref in payload.scriptures:
+        book = ref.book.strip()
+        chapter = ref.chapter.strip()
+        if not book or not chapter:
+            continue
+        scriptures_list.append(
+            {
+                "version": (ref.version or "NIV").strip() or "NIV",
+                "book": book,
+                "chapter": chapter,
+                "verse": ref.verse.strip(),
+            }
+        )
+    scripture_summary = (
+        format_scriptures_youtube(scriptures_list)
+        if scriptures_list
+        else payload.scripture.strip()
+    )
+
+    topics_list: list[str] = []
+    seen_topics: set[str] = set()
+    for t in payload.topics:
+        clean_t = t.strip()
+        if clean_t and clean_t.lower() not in seen_topics:
+            seen_topics.add(clean_t.lower())
+            topics_list.append(clean_t)
+
+    hh_str, mm_str = payload.sermon_time.split(":", 1)
+    if not (0 <= int(hh_str) <= 23 and 0 <= int(mm_str) <= 59):
+        raise HTTPException(status_code=400, detail="Invalid sermon_time (must be HH:MM).")
+
     church_name = get_setting("church_name", cfg) or DEFAULT_CHURCH_NAME
     footer_template = get_setting("footer_template", cfg) or DEFAULT_FOOTER_TEMPLATE
 
@@ -91,12 +155,14 @@ async def create_job(
 
     rendered_title = str(title_info["text"])
     rendered_description = render_youtube_description(
-        speaker=payload.speaker_name,
+        speaker=primary_speaker_name,
         date_iso=payload.sermon_date,
         description=payload.description,
-        scripture=payload.scripture,
+        scripture=scripture_summary,
         footer=footer_template,
-        speaker_title=payload.speaker_title,
+        speaker_title=primary_speaker_title,
+        speakers=speakers_list,
+        scriptures=scriptures_list,
     )
     if len(rendered_description) > YOUTUBE_DESCRIPTION_LIMIT:
         raise HTTPException(
@@ -123,16 +189,20 @@ async def create_job(
             """
             INSERT INTO jobs (
                 id, status, current_stage, progress_percent,
-                title, sermon_date, speaker_name, speaker_title, is_guest_speaker, scripture, description,
+                title, sermon_date, sermon_time, speaker_name, speaker_title, speakers_json,
+                is_guest_speaker, scripture, scriptures_json, topics_json, description,
                 playlist_id, playlist_name, create_new_playlist, visibility,
+                nucleus_privacy, nucleus_playlist_position, nucleus_include_in_podcast,
                 video_source, video_path, audio_source, audio_path, thumbnail_path,
                 rendered_title, rendered_description,
                 youtube_status, nucleus_status, archive_status,
                 logs_json, screenshots_json, created_by, created_at, updated_at
             ) VALUES (
                 ?, 'pending', 'youtube', 0,
-                ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
                 ?, ?, ?, ?,
+                ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?,
                 'pending', 'pending', 'pending',
@@ -143,15 +213,22 @@ async def create_job(
                 job_id,
                 payload.title.strip(),
                 payload.sermon_date,
-                payload.speaker_name.strip(),
-                payload.speaker_title.strip(),
-                1 if payload.is_guest_speaker else 0,
-                payload.scripture.strip(),
+                payload.sermon_time,
+                primary_speaker_name,
+                primary_speaker_title,
+                json.dumps(speakers_list),
+                1 if any_guest else 0,
+                scripture_summary,
+                json.dumps(scriptures_list),
+                json.dumps(topics_list),
                 payload.description.strip(),
                 payload.playlist_id.strip(),
                 payload.playlist_name.strip(),
                 1 if payload.create_new_playlist else 0,
                 payload.visibility,
+                payload.nucleus_privacy,
+                payload.nucleus_playlist_position,
+                1 if payload.nucleus_include_in_podcast else 0,
                 payload.video_source,
                 video_path_str,
                 payload.audio_source,

@@ -2,10 +2,14 @@ import type {
   AdminSettings,
   IncomingFile,
   InspectedElement,
+  NucleusPrivacy,
+  PlaylistPosition,
   PublicSettings,
+  ScriptureRef,
   SermonJob,
   SmbConnectionPayload,
   Speaker,
+  SpeakerInput,
   StorageBrowseResponse,
   StorageRootsResponse,
   UploadedFile,
@@ -130,7 +134,7 @@ export const api = {
 
   getPublicSettings: () => request<PublicSettings>('/api/settings/public'),
   getAdminSettings: () => request<AdminSettings>('/api/settings'),
-  updateAdminSettings: (payload: Record<string, string>) =>
+  updateAdminSettings: (payload: Record<string, string | boolean>) =>
     request<AdminSettings>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -209,15 +213,22 @@ export const api = {
   createJob: (payload: {
     title: string
     sermon_date: string
+    sermon_time: string
     speaker_name: string
     speaker_title: string
+    speakers: SpeakerInput[]
     is_guest_speaker: boolean
     scripture: string
+    scriptures: ScriptureRef[]
+    topics: string[]
     description: string
     playlist_id: string
     playlist_name: string
     create_new_playlist: boolean
     visibility: 'private' | 'unlisted' | 'public'
+    nucleus_privacy: NucleusPrivacy
+    nucleus_playlist_position: PlaylistPosition
+    nucleus_include_in_podcast: boolean
     video_source: 'incoming' | 'upload'
     video_ref: string
     audio_source: 'incoming' | 'upload'

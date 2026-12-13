@@ -10,6 +10,7 @@ from playwright.async_api import Locator, Page, TimeoutError as PlaywrightTimeou
 
 from app.config import Settings, get_settings
 from app.database import get_setting
+from app.template_engine import format_date_nucleus, format_time_nucleus
 
 LEGACY_LOGIN_URL = "https://app.nucleus.church/login"
 DEFAULT_LOGIN_URL = "https://app.nucleus.church/accounts/sign-in"
@@ -23,25 +24,60 @@ DEFAULT_NUCLEUS_SELECTORS: dict[str, Any] = {
     "post_login_wait_ms": 4000,
     "sermons_nav_link": 'a[href*="sermon" i], a:has-text("Sermons")',
     "create_sermon_button": 'button:has-text("Create Sermon"), a:has-text("Create Sermon"), button:has-text("New Sermon"), button:has-text("Add Sermon")',
-    "title_input": 'input[name="title"], input[placeholder*="title" i], input[aria-label*="title" i]',
-    "date_input": 'input[type="date"], input[name*="date" i], input[placeholder*="date" i]',
-    "speaker_trigger": 'button[aria-label*="speaker" i], [data-testid*="speaker"], select[name*="speaker" i], input[placeholder*="speaker" i]',
-    "speaker_search_input": 'input[placeholder*="speaker" i], input[placeholder*="search" i]',
+    "continue_button": 'button:has-text("Continue")',
+    "wizard_create_sermon_button": 'button:has-text("Create Sermon")',
+    "title_input": 'input[name="title"], input[placeholder*="title" i], input[aria-label*="title" i], input[type="text"]',
+    "date_input": 'input[placeholder*="/" i], input[name*="date" i], input[type="date"]',
+    "time_input": 'input[placeholder*=":" i], input[name*="time" i], input[type="time"]',
+    "speaker_trigger": 'input[placeholder*="Choose existing speaker" i], [placeholder*="Choose existing speaker" i], input[placeholder*="speaker" i], button[aria-label*="speaker" i], [data-testid*="speaker"]',
+    "speaker_search_input": 'input[placeholder*="speaker" i], input[role="combobox"], input[type="text"], input[type="search"]',
     "speaker_create_button": 'button:has-text("Create"), button:has-text("Add")',
     "speaker_fallback_name": "Guest Speaker",
     "series_trigger": 'button[aria-label*="series" i], [data-testid*="series"], select[name*="series" i], input[placeholder*="series" i]',
     "series_search_input": 'input[placeholder*="series" i], input[placeholder*="search" i]',
     "series_create_button": 'button:has-text("Create"), button:has-text("Add")',
-    "description_input": 'textarea[name*="description" i], textarea[placeholder*="description" i], [contenteditable="true"]',
+    "description_input": '[contenteditable="true"], textarea[name*="description" i], textarea[placeholder*="description" i], textarea',
     "scripture_input": 'input[name*="scripture" i], input[placeholder*="scripture" i], input[name*="passage" i]',
-    "youtube_url_input": 'input[name*="video" i], input[name*="youtube" i], input[placeholder*="youtube" i], input[placeholder*="url" i]',
-    "audio_file_input": 'input[type="file"][accept*="audio" i], input[type="file"]:not([accept*="image" i])',
+    "youtube_url_input": 'input[placeholder*="vimeo" i], input[placeholder*="youtube" i], input[name*="video" i]',
+    "add_image_button": 'button:has-text("+ Add Image"), button:has-text("Add Image")',
+    "add_audio_button": 'button:has-text("+ Add Audio"), button:has-text("Add Audio")',
+    "audio_file_input": 'input[type="file"][accept*="audio" i], input[type="file"][accept*="m4a" i], input[type="file"][accept*="mp3" i], input[type="file"]:not([accept*="image" i])',
     "thumbnail_file_input": 'input[type="file"][accept*="image" i]',
-    "publish_button": 'button:has-text("Publish"), button:has-text("Save & Publish"), button[type="submit"]',
-    "publish_confirm_button": 'button:has-text("Confirm"), button:has-text("Publish Now")',
+    "publish_button": 'button:has-text("Publish")',
+    "publish_confirm_button": 'button:has-text("Yes! Publish now"), button:has-text("Publish Now"), button:has-text("Confirm")',
     "step_timeout_ms": 20000,
     "upload_timeout_ms": 180000,
 }
+
+
+def _resolve_speaker_list(job: dict[str, Any]) -> list[str]:
+    """Return ordered list of plain speaker names (without titles) for Nucleus."""
+    raw_speakers = job.get("speakers")
+    names: list[str] = []
+    if isinstance(raw_speakers, list) and raw_speakers:
+        for item in raw_speakers:
+            if isinstance(item, dict):
+                clean = str(item.get("name") or "").strip()
+                if clean:
+                    names.append(clean)
+            elif isinstance(item, str) and item.strip():
+                names.append(item.strip())
+    if not names:
+        fallback = str(job.get("speaker_name") or "").strip()
+        if fallback:
+            names = [part.strip() for part in fallback.split(",") if part.strip()] or [fallback]
+    return names
+
+
+def _normalize_verse_for_input(value: str, input_type: str = "number") -> str:
+    """Normalize chapter/verse text for numeric vs. free-text inputs."""
+    clean = (value or "").strip()
+    if not clean:
+        return ""
+    if (input_type or "").lower() == "number":
+        match = re.match(r"^\d+", clean)
+        return match.group(0) if match else ""
+    return clean
 
 
 def load_nucleus_selectors(settings: Settings | None = None) -> dict[str, Any]:
@@ -81,15 +117,22 @@ def _split_selectors(selector_csv: str) -> list[str]:
 
 
 async def _find_first_locator(
-    page: Page, selector_csv: str, timeout_ms: int = 10000, visible_only: bool = True
+    page: Page | Locator, selector_csv: str, timeout_ms: int = 10000, visible_only: bool = True
 ) -> Locator | None:
     """Try comma-separated Playwright selectors in order and return the first match."""
     selectors = _split_selectors(selector_csv)
-    per_try = max(1500, timeout_ms // max(1, len(selectors)))
+    per_try = max(1200, timeout_ms // max(1, len(selectors)))
     for sel in selectors:
-        loc = page.locator(sel).first
+        if visible_only:
+            target_sel = (
+                sel if ("visible=true" in sel or ":visible" in sel) else f"{sel} >> visible=true"
+            )
+            state = "visible"
+        else:
+            target_sel = sel
+            state = "attached"
+        loc = page.locator(target_sel).first
         try:
-            state = "visible" if visible_only else "attached"
             await loc.wait_for(state=state, timeout=per_try)
             return loc
         except PlaywrightTimeoutError:
@@ -183,73 +226,6 @@ async def _open_create_sermon(
         )
     await create_btn.click()
     await page.wait_for_timeout(1500)
-
-
-async def _select_or_create_dropdown_value(
-    page: Page,
-    trigger_selector: str,
-    search_selector: str,
-    create_selector: str,
-    desired_value: str,
-    fallback_value: str | None,
-    timeout_ms: int,
-) -> str:
-    """Select an option in a native <select> or custom combobox, creating or falling back if needed."""
-    trigger = await _find_first_locator(page, trigger_selector, timeout_ms=5000)
-    if trigger is None:
-        raise RuntimeError(f"Dropdown trigger not found: {trigger_selector}")
-
-    tag_name = await trigger.evaluate("el => el.tagName.toLowerCase()")
-    if tag_name == "select":
-        options = await trigger.evaluate(
-            "el => Array.from(el.options).map(o => ({value: o.value, label: o.text.trim()}))"
-        )
-        for opt in options:
-            if opt["label"].lower() == desired_value.lower():
-                await trigger.select_option(value=opt["value"])
-                return opt["label"]
-        if fallback_value:
-            for opt in options:
-                if opt["label"].lower() == fallback_value.lower():
-                    await trigger.select_option(value=opt["value"])
-                    return opt["label"]
-        raise RuntimeError(f"Option '{desired_value}' not present in <select>")
-
-    await trigger.click()
-    await page.wait_for_timeout(500)
-
-    search_loc = await _find_first_locator(page, search_selector, timeout_ms=2500)
-    if search_loc is not None:
-        await search_loc.fill(desired_value)
-        await page.wait_for_timeout(500)
-
-    exact_opt = page.get_by_text(desired_value, exact=False).first
-    try:
-        await exact_opt.wait_for(state="visible", timeout=2500)
-        await exact_opt.click()
-        return desired_value
-    except PlaywrightTimeoutError:
-        pass
-
-    create_btn = await _find_first_locator(page, create_selector, timeout_ms=2000)
-    if create_btn is not None:
-        await create_btn.click()
-        await page.wait_for_timeout(500)
-        return desired_value
-
-    if fallback_value:
-        if search_loc is not None:
-            await search_loc.fill(fallback_value)
-            await page.wait_for_timeout(400)
-        fb_opt = page.get_by_text(fallback_value, exact=False).first
-        try:
-            await fb_opt.wait_for(state="visible", timeout=2500)
-            await fb_opt.click()
-            return fallback_value
-        except PlaywrightTimeoutError:
-            pass
-
-    raise RuntimeError(f"Could not select or create '{desired_value}'")
 
 
 def _require_nucleus_creds(settings: Settings | None = None) -> tuple[str, str]:
@@ -420,6 +396,453 @@ async def _wait_for_upload_and_settle(
         await page.wait_for_timeout(1000)
 
 
+async def _click_continue(page: Page, selectors: dict[str, Any], timeout_ms: int) -> None:
+    btn = await _find_first_locator(
+        page, str(selectors.get("continue_button", 'button:has-text("Continue")')), timeout_ms
+    )
+    if btn is None:
+        raise RuntimeError("Could not find Continue button on Nucleus wizard step.")
+    await btn.click()
+    await page.wait_for_timeout(800)
+
+
+async def _click_if_visible(loc: Locator, timeout_ms: int = 2000) -> bool:
+    try:
+        await loc.wait_for(state="visible", timeout=timeout_ms)
+        await loc.click()
+        return True
+    except PlaywrightTimeoutError:
+        return False
+
+
+async def _fill_nucleus_speakers(
+    page: Page,
+    speaker_names: list[str],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
+    """Enter one or more plain speaker names on Nucleus 'Who's speaking?' step."""
+    trigger = await _find_first_locator(
+        page,
+        str(selectors.get("speaker_trigger", 'input[placeholder*="speaker" i]')),
+        timeout_ms=timeout_ms,
+    )
+    if trigger is None:
+        trigger = page.get_by_text("Choose existing speaker", exact=False).first
+        await trigger.wait_for(state="visible", timeout=timeout_ms)
+
+    await trigger.click()
+    await page.wait_for_timeout(300)
+
+    input_loc = await _find_first_locator(
+        page,
+        str(selectors.get("speaker_search_input", 'input[type="text"], input[role="combobox"]')),
+        timeout_ms=3000,
+    )
+
+    for name in speaker_names:
+        log_cb(f"Adding Nucleus speaker '{name}'...")
+        if input_loc is not None:
+            await input_loc.click()
+            await input_loc.fill("")
+            await page.keyboard.type(name, delay=20)
+        else:
+            await page.keyboard.type(name, delay=20)
+        await page.wait_for_timeout(450)
+
+        option = (
+            page.locator('[role="option"], [role="listbox"] > *, [class*="option" i]')
+            .filter(has_text=re.compile(rf"^\s*{re.escape(name)}\s*$", re.I))
+            .first
+        )
+        clicked = await _click_if_visible(option, timeout_ms=1000)
+        if not clicked:
+            await page.keyboard.press("Enter")
+        await page.wait_for_timeout(350)
+
+
+async def _select_dropdown_option(
+    page: Page,
+    container: Locator,
+    placeholder_or_label: str,
+    desired_value: str,
+    match_prefix_colon: bool = False,
+) -> bool:
+    """Open a custom dropdown inside container and select an option matching desired_value."""
+    trigger = container.locator(
+        f'button:has-text("{placeholder_or_label}"), [role="combobox"]:has-text("{placeholder_or_label}"), :text("{placeholder_or_label}")'
+    ).first
+    if not await _click_if_visible(trigger, timeout_ms=3000):
+        return False
+    await page.wait_for_timeout(400)
+
+    search_input = page.locator(
+        'input[placeholder*="search" i]:visible, input[type="search"]:visible'
+    ).first
+    if await _click_if_visible(search_input, timeout_ms=500):
+        await search_input.fill(desired_value)
+        await page.wait_for_timeout(350)
+
+    if match_prefix_colon:
+        pattern = re.compile(rf"^\s*{re.escape(desired_value)}\s*:", re.I)
+        opt = page.locator("div, li, button, [role='option']").filter(has_text=pattern).last
+        if await _click_if_visible(opt, timeout_ms=2000):
+            return True
+
+    exact_opt = page.get_by_text(desired_value, exact=True).last
+    if await _click_if_visible(exact_opt, timeout_ms=2000):
+        return True
+
+    partial_opt = page.get_by_text(desired_value, exact=False).last
+    return await _click_if_visible(partial_opt, timeout_ms=1500)
+
+
+async def _fill_wizard_steps(
+    page: Page,
+    job: dict[str, Any],
+    selectors: dict[str, Any],
+    timeout_ms: int,
+    log_cb: Callable[[str], None],
+) -> None:
+    """Drive the multi-step Nucleus Create Sermon wizard up to Sermon Info & Media."""
+    # Step 1: Sermon Title
+    log_cb("Entering sermon title...")
+    title_loc = await _find_first_locator(page, str(selectors["title_input"]), timeout_ms)
+    if title_loc is None:
+        raise RuntimeError(f"Title input not found ({selectors['title_input']})")
+    await title_loc.fill(job["title"])
+    await _click_continue(page, selectors, timeout_ms)
+
+    # Step 2: Add a brief description
+    desc_heading = page.get_by_text("Add a brief description", exact=False).first
+    if await _click_if_visible(desc_heading, timeout_ms=4000) or (
+        await _find_first_locator(page, str(selectors["description_input"]), 2500) is not None
+    ):
+        desc_text = (job.get("description") or "").strip()
+        if desc_text:
+            log_cb("Filling brief description...")
+            desc_loc = await _find_first_locator(page, str(selectors["description_input"]), 4000)
+            if desc_loc is not None:
+                await desc_loc.click()
+                try:
+                    await desc_loc.fill(desc_text)
+                except Exception:
+                    await page.keyboard.type(desc_text)
+        await _click_continue(page, selectors, timeout_ms)
+
+    # Step 3: Who's speaking?
+    speaker_names = _resolve_speaker_list(job)
+    if not speaker_names:
+        speaker_names = [str(selectors.get("speaker_fallback_name") or "Guest Speaker")]
+    speaking_heading = page.get_by_text("Who", exact=False).filter(
+        has_text=re.compile(r"speaking", re.I)
+    ).first
+    try:
+        await speaking_heading.wait_for(state="visible", timeout=5000)
+    except PlaywrightTimeoutError:
+        pass
+    await _fill_nucleus_speakers(page, speaker_names, selectors, timeout_ms, log_cb)
+    await _click_continue(page, selectors, timeout_ms)
+
+    # Step 4: Now, add the date & time
+    log_cb("Setting sermon date and service time...")
+    date_loc = await _find_first_locator(page, str(selectors["date_input"]), timeout_ms)
+    if date_loc is None:
+        raise RuntimeError(f"Date input not found ({selectors['date_input']})")
+    date_type = (await date_loc.get_attribute("type") or "").lower()
+    formatted_date = (
+        job["sermon_date"] if date_type == "date" else format_date_nucleus(job["sermon_date"])
+    )
+    await date_loc.click()
+    await date_loc.fill(formatted_date)
+
+    time_loc = await _find_first_locator(page, str(selectors["time_input"]), 4000)
+    if time_loc is not None:
+        hh_mm, meridiem = format_time_nucleus(str(job.get("sermon_time") or "09:00"))
+        time_type = (await time_loc.get_attribute("type") or "").lower()
+        await time_loc.click()
+        await time_loc.fill(str(job.get("sermon_time") or "09:00") if time_type == "time" else hh_mm)
+        if time_type != "time":
+            meridiem_btn = page.get_by_text(meridiem, exact=True).first
+            await _click_if_visible(meridiem_btn, timeout_ms=1500)
+
+    create_btn = await _find_first_locator(
+        page,
+        str(selectors.get("wizard_create_sermon_button", 'button:has-text("Create Sermon")')),
+        timeout_ms,
+    )
+    if create_btn is None:
+        raise RuntimeError("Could not find 'Create Sermon' button on Date & Time step.")
+    await create_btn.click()
+    await page.wait_for_timeout(1500)
+
+    # Step 5: Choose this sermon's privacy
+    privacy_heading = page.get_by_text("Choose this sermon", exact=False).first
+    try:
+        await privacy_heading.wait_for(state="visible", timeout=8000)
+        privacy = str(job.get("nucleus_privacy") or "public").strip().capitalize()
+        log_cb(f"Setting Nucleus privacy to '{privacy}'...")
+        card = page.get_by_text(privacy, exact=True).first
+        await _click_if_visible(card, timeout_ms=3000)
+        await page.wait_for_timeout(400)
+        await _click_continue(page, selectors, timeout_ms)
+    except PlaywrightTimeoutError:
+        pass
+
+    # Step 6: Need to add it to a playlist?
+    playlist_heading = page.get_by_text("Need to add it to a playlist", exact=False).first
+    try:
+        await playlist_heading.wait_for(state="visible", timeout=8000)
+        series_name = (job.get("playlist_name") or "").strip()
+        if not series_name:
+            log_cb("Skipping Nucleus playlist step (standalone sermon)...")
+            nope = page.get_by_text("Nope, all good right now", exact=False).first
+            await _click_if_visible(nope, timeout_ms=3000)
+            await page.wait_for_timeout(500)
+            cont = page.locator('button:has-text("Continue"):visible').first
+            await _click_if_visible(cont, timeout_ms=1500)
+        else:
+            log_cb(f"Selecting Nucleus playlist '{series_name}'...")
+            yes_card = page.get_by_text("Yes, add it to a playlist", exact=False).first
+            await _click_if_visible(yes_card, timeout_ms=3000)
+            await page.wait_for_timeout(400)
+
+            card_box = page.locator("div, form, section").filter(
+                has_text="Yes, add it to a playlist"
+            ).last
+            pl_field = (
+                card_box.locator("div")
+                .filter(has_text=re.compile(r"\bPLAYLIST\b", re.I))
+                .filter(has_not_text=re.compile(r"\bPOSITION\b", re.I))
+                .last
+            )
+            pl_dropdown = pl_field.locator(
+                '[role="combobox"], select, input, [class*="select" i], [tabindex]'
+            ).first
+            selected_ok = False
+            clicked_dropdown = await _click_if_visible(pl_dropdown, timeout_ms=2500)
+            if not clicked_dropdown:
+                fallback_dropdown = card_box.locator('[role="combobox"], select, input').first
+                clicked_dropdown = await _click_if_visible(fallback_dropdown, timeout_ms=1500)
+            if clicked_dropdown:
+                await page.wait_for_timeout(400)
+                opt = page.get_by_text(series_name, exact=False).last
+                selected_ok = await _click_if_visible(opt, timeout_ms=2500)
+
+            if selected_ok:
+                pos = str(job.get("nucleus_playlist_position") or "Add to Bottom").strip()
+                if pos != "Add to Bottom":
+                    pos_trigger = card_box.get_by_text("Add to Bottom", exact=False).first
+                    if await _click_if_visible(pos_trigger, timeout_ms=1500):
+                        pos_opt = page.get_by_text(pos, exact=True).last
+                        await _click_if_visible(pos_opt, timeout_ms=1500)
+                await _click_continue(page, selectors, timeout_ms)
+            else:
+                log_cb(
+                    f"Playlist '{series_name}' not found on Nucleus; continuing without playlist..."
+                )
+                nope = page.get_by_text("Nope, all good right now", exact=False).first
+                await _click_if_visible(nope, timeout_ms=2000)
+                await page.wait_for_timeout(500)
+                cont = page.locator('button:has-text("Continue"):visible').first
+                await _click_if_visible(cont, timeout_ms=1500)
+    except PlaywrightTimeoutError:
+        pass
+
+
+async def _upload_via_button_or_input(
+    page: Page,
+    button_selector: str,
+    input_selector: str,
+    file_path: Path,
+    timeout_ms: int,
+) -> None:
+    btn = await _find_first_locator(page, button_selector, timeout_ms=4000)
+    if btn is not None:
+        try:
+            async with page.expect_file_chooser(timeout=5000) as fc_info:
+                await btn.click()
+            chooser = await fc_info.value
+            await chooser.set_files(str(file_path))
+            return
+        except PlaywrightTimeoutError:
+            pass
+
+    file_loc = await _find_first_locator(page, input_selector, timeout_ms, visible_only=False)
+    if file_loc is None:
+        raise RuntimeError(f"File input not found ({input_selector})")
+    await file_loc.set_input_files(str(file_path))
+
+
+async def _fill_video_link(
+    page: Page, youtube_url: str, selectors: dict[str, Any], timeout_ms: int
+) -> None:
+    """Fill the Video section's URL input (explicitly avoiding the Livestream section)."""
+    video_section = (
+        page.locator("section, div")
+        .filter(has=page.get_by_text("VIDEO LINK", exact=False))
+        .filter(has_not=page.get_by_text("LIVESTREAM", exact=False))
+        .last
+    )
+    input_loc = await _find_first_locator(
+        video_section,
+        'input:not([placeholder*="livestream" i])',
+        timeout_ms=4000,
+    )
+    if input_loc is None:
+        input_loc = await _find_first_locator(
+            page,
+            str(selectors["youtube_url_input"]),
+            timeout_ms=timeout_ms,
+        )
+    if input_loc is None:
+        raise RuntimeError(f"Video URL input not found ({selectors['youtube_url_input']})")
+    await input_loc.scroll_into_view_if_needed()
+    await input_loc.fill(youtube_url)
+    await input_loc.press("Tab")
+
+
+async def _set_podcast_toggle(
+    page: Page, include_in_podcast: bool, log_cb: Callable[[str], None]
+) -> None:
+    podcast_card = (
+        page.locator("section, div")
+        .filter(has_text=re.compile(r"Include in Podcast", re.I))
+        .last
+    )
+    try:
+        await podcast_card.wait_for(state="visible", timeout=4000)
+    except PlaywrightTimeoutError:
+        return
+
+    toggle = podcast_card.locator('input[type="checkbox"], [role="switch"]').first
+    try:
+        await toggle.wait_for(state="attached", timeout=2000)
+        tag = await toggle.evaluate("el => el.tagName.toLowerCase()")
+        if tag == "input":
+            current = await toggle.is_checked()
+        else:
+            current = (await toggle.get_attribute("aria-checked") or "").lower() == "true"
+        if current != include_in_podcast:
+            log_cb(f"Setting Include in Podcast -> {'ON' if include_in_podcast else 'OFF'}...")
+            click_target = podcast_card.get_by_text("Include in Podcast", exact=False).first
+            if not await _click_if_visible(click_target, timeout_ms=1500):
+                await toggle.click(force=True)
+    except PlaywrightTimeoutError:
+        if include_in_podcast:
+            await _click_if_visible(
+                podcast_card.get_by_text("Include in Podcast", exact=False).first,
+                timeout_ms=1500,
+            )
+
+
+async def _fill_scripture_rows(
+    page: Page, scriptures: list[dict[str, Any]], log_cb: Callable[[str], None]
+) -> None:
+    if not scriptures:
+        return
+    scripture_card = (
+        page.locator("section, div")
+        .filter(has=page.get_by_text("Scripture", exact=True))
+        .last
+    )
+    try:
+        await scripture_card.wait_for(state="visible", timeout=4000)
+    except PlaywrightTimeoutError:
+        return
+
+    for idx, ref in enumerate(scriptures, start=1):
+        version = str(ref.get("version") or "NIV").strip()
+        book = str(ref.get("book") or "").strip()
+        chapter = str(ref.get("chapter") or "").strip()
+        verse = str(ref.get("verse") or "").strip()
+        if not book or not chapter:
+            continue
+
+        log_cb(
+            f"Adding Scripture #{idx}: {version} {book} {chapter}"
+            + (f":{verse}" if verse else "")
+        )
+        add_btn = scripture_card.locator('button:has-text("+ Add Another"), button:has-text("Add Another")').first
+        if not await _click_if_visible(add_btn, timeout_ms=3000):
+            break
+        await page.wait_for_timeout(450)
+
+        await _select_dropdown_option(
+            page, scripture_card, "Choose version", version, match_prefix_colon=True
+        )
+        await _select_dropdown_option(
+            page, scripture_card, "Choose book", book, match_prefix_colon=False
+        )
+
+        # Chapter & Verse inputs in the newly added last row
+        num_inputs = scripture_card.locator("input:visible")
+        count = await num_inputs.count()
+        if count >= 2:
+            chap_loc = num_inputs.nth(count - 2)
+            verse_loc = num_inputs.nth(count - 1)
+            chap_type = await chap_loc.get_attribute("type") or "text"
+            await chap_loc.fill(_normalize_verse_for_input(chapter, chap_type))
+            if verse:
+                verse_type = await verse_loc.get_attribute("type") or "text"
+                norm_verse = _normalize_verse_for_input(verse, verse_type)
+                if norm_verse:
+                    await verse_loc.fill(norm_verse)
+
+
+async def _fill_topics(
+    page: Page, topics: list[str], log_cb: Callable[[str], None]
+) -> None:
+    if not topics:
+        return
+    topics_card = (
+        page.locator("section, div")
+        .filter(has=page.get_by_text("Topics", exact=True))
+        .last
+    )
+    try:
+        await topics_card.wait_for(state="visible", timeout=3000)
+    except PlaywrightTimeoutError:
+        return
+
+    await topics_card.click()
+    await page.wait_for_timeout(300)
+    input_loc = await _find_first_locator(
+        topics_card, 'input[type="text"], input[role="combobox"], input', timeout_ms=2000
+    )
+    for topic in topics:
+        log_cb(f"Adding Nucleus topic '{topic}'...")
+        if input_loc is not None:
+            await input_loc.click()
+            await input_loc.fill("")
+        await page.keyboard.type(topic, delay=20)
+        await page.wait_for_timeout(350)
+        opt = page.get_by_text(topic, exact=True).last
+        if not await _click_if_visible(opt, timeout_ms=800):
+            await page.keyboard.press("Enter")
+        await page.wait_for_timeout(250)
+
+
+async def _find_last_visible_locator(
+    page: Page, selector_csv: str, timeout_ms: int = 10000
+) -> Locator | None:
+    """Try comma-separated selectors and return the last visible match."""
+    selectors = _split_selectors(selector_csv)
+    per_try = max(1200, timeout_ms // max(1, len(selectors)))
+    for sel in selectors:
+        visible_sel = (
+            sel if ("visible=true" in sel or ":visible" in sel) else f"{sel} >> visible=true"
+        )
+        loc = page.locator(visible_sel).last
+        try:
+            await loc.wait_for(state="visible", timeout=per_try)
+            return loc
+        except PlaywrightTimeoutError:
+            continue
+    return None
+
+
 async def publish_sermon(
     job: dict[str, Any],
     audio_path: Path,
@@ -450,103 +873,57 @@ async def publish_sermon(
             log_cb("Logging into Nucleus...")
             await _login_nucleus(page, selectors, email, password, timeout_ms, cfg)
 
-            log_cb("Navigating to Nucleus Create Sermon form...")
+            log_cb("Opening Nucleus Create Sermon wizard...")
             await _open_create_sermon(page, selectors, timeout_ms)
 
-            log_cb("Filling sermon title and date...")
-            title_loc = await _find_first_locator(page, str(selectors["title_input"]), timeout_ms)
-            if title_loc is None:
-                raise RuntimeError(f"Title input not found ({selectors['title_input']})")
-            await title_loc.fill(job["title"])
+            await _fill_wizard_steps(page, job, selectors, timeout_ms, log_cb)
 
-            date_loc = await _find_first_locator(page, str(selectors["date_input"]), 5000)
-            if date_loc is not None:
-                await date_loc.fill(job["sermon_date"])
-
-            log_cb(f"Setting speaker '{job['speaker_name']}'...")
-            fallback = str(selectors.get("speaker_fallback_name") or "Guest Speaker")
-            chosen_speaker = await _select_or_create_dropdown_value(
-                page=page,
-                trigger_selector=str(selectors["speaker_trigger"]),
-                search_selector=str(selectors["speaker_search_input"]),
-                create_selector=str(selectors["speaker_create_button"]),
-                desired_value=job["speaker_name"],
-                fallback_value=fallback if job.get("is_guest_speaker") else None,
-                timeout_ms=timeout_ms,
-            )
-            log_cb(f"Nucleus speaker selected: {chosen_speaker}")
-
-            series_name = (job.get("playlist_name") or "").strip()
-            if series_name:
-                log_cb(f"Setting series '{series_name}'...")
-                await _select_or_create_dropdown_value(
-                    page=page,
-                    trigger_selector=str(selectors["series_trigger"]),
-                    search_selector=str(selectors["series_search_input"]),
-                    create_selector=str(selectors["series_create_button"]),
-                    desired_value=series_name,
-                    fallback_value=None,
-                    timeout_ms=timeout_ms,
-                )
-
-            desc_text = (job.get("description") or "").strip()
-            scripture_text = (job.get("scripture") or "").strip()
-            scripture_loc = await _find_first_locator(
-                page, str(selectors.get("scripture_input", "")), 4000
-            )
-            if scripture_loc is not None and scripture_text:
-                await scripture_loc.fill(scripture_text)
-            elif scripture_text:
-                desc_text = (
-                    f"{desc_text}\n\nKey Scripture: {scripture_text}".strip()
-                )
-
-            if desc_text:
-                desc_loc = await _find_first_locator(
-                    page, str(selectors["description_input"]), 5000
-                )
-                if desc_loc is not None:
-                    await desc_loc.fill(desc_text)
-
-            log_cb(f"Attaching YouTube video URL ({job['youtube_url']})...")
-            yt_loc = await _find_first_locator(
-                page, str(selectors["youtube_url_input"]), timeout_ms
-            )
-            if yt_loc is None:
-                raise RuntimeError(
-                    f"YouTube URL input not found ({selectors['youtube_url_input']})"
-                )
-            await yt_loc.fill(job["youtube_url"])
-
-            log_cb(f"Uploading audio file ({audio_path.name}) to Nucleus...")
-            audio_loc = await _find_first_locator(
-                page, str(selectors["audio_file_input"]), timeout_ms, visible_only=False
-            )
-            if audio_loc is None:
-                raise RuntimeError(
-                    f"Audio file input not found ({selectors['audio_file_input']})"
-                )
-            await audio_loc.set_input_files(str(audio_path))
-            await _wait_for_upload_and_settle(page, upload_timeout_ms, log_cb)
+            # Main "Sermon Info & Media" editor
+            editor_ready = page.get_by_text("Media Sources", exact=False).first
+            try:
+                await editor_ready.wait_for(state="visible", timeout=timeout_ms)
+            except PlaywrightTimeoutError:
+                pass
 
             if thumbnail_path and thumbnail_path.is_file():
                 log_cb(f"Uploading thumbnail ({thumbnail_path.name}) to Nucleus...")
-                thumb_loc = await _find_first_locator(
+                await _upload_via_button_or_input(
                     page,
+                    str(selectors.get("add_image_button", 'button:has-text("Add Image")')),
                     str(selectors["thumbnail_file_input"]),
-                    timeout_ms=6000,
-                    visible_only=False,
+                    thumbnail_path,
+                    timeout_ms,
                 )
-                if thumb_loc is None:
-                    raise RuntimeError(
-                        f"Thumbnail file input not found ({selectors['thumbnail_file_input']})"
-                    )
-                await thumb_loc.set_input_files(str(thumbnail_path))
                 await page.wait_for_timeout(1500)
+
+            log_cb(f"Attaching YouTube video URL ({job['youtube_url']})...")
+            await _fill_video_link(page, job["youtube_url"], selectors, timeout_ms)
+
+            log_cb(f"Uploading audio file ({audio_path.name}) to Nucleus...")
+            await _upload_via_button_or_input(
+                page,
+                str(selectors.get("add_audio_button", 'button:has-text("Add Audio")')),
+                str(selectors["audio_file_input"]),
+                audio_path,
+                timeout_ms,
+            )
+            await _wait_for_upload_and_settle(page, upload_timeout_ms, log_cb)
+
+            await _set_podcast_toggle(
+                page, bool(job.get("nucleus_include_in_podcast", True)), log_cb
+            )
+
+            scriptures = job.get("scriptures") or []
+            if isinstance(scriptures, list) and scriptures:
+                await _fill_scripture_rows(page, scriptures, log_cb)
+
+            topics = job.get("topics") or []
+            if isinstance(topics, list) and topics:
+                await _fill_topics(page, [str(t) for t in topics], log_cb)
 
             log_cb("Publishing sermon on Nucleus...")
             pre_publish_url = page.url
-            publish_loc = await _find_first_locator(
+            publish_loc = await _find_last_visible_locator(
                 page, str(selectors["publish_button"]), timeout_ms
             )
             if publish_loc is None:
@@ -556,7 +933,7 @@ async def publish_sermon(
             await publish_loc.click()
 
             confirm_loc = await _find_first_locator(
-                page, str(selectors.get("publish_confirm_button", "")), timeout_ms=3000
+                page, str(selectors.get("publish_confirm_button", "")), timeout_ms=6000
             )
             if confirm_loc is not None:
                 await confirm_loc.click()

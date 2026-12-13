@@ -31,7 +31,7 @@ export function FilePickerField({
   value,
   onChange,
 }: FilePickerFieldProps) {
-  const [mode, setMode] = useState<'incoming' | 'upload'>('incoming')
+  const [mode, setMode] = useState<'incoming' | 'upload'>('upload')
   const [search, setSearch] = useState('')
   const [uploading, setUploading] = useState(false)
   const [uploadPct, setUploadPct] = useState(0)
@@ -72,18 +72,6 @@ export function FilePickerField({
         <div className="inline-flex rounded-lg bg-stone-100 p-0.5 text-xs font-medium">
           <button
             type="button"
-            onClick={() => setMode('incoming')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
-              mode === 'incoming'
-                ? 'bg-white text-stone-900 shadow-xs'
-                : 'text-stone-600 hover:text-stone-900'
-            }`}
-          >
-            <HardDrive className="h-3.5 w-3.5" />
-            Incoming Folder
-          </button>
-          <button
-            type="button"
             onClick={() => setMode('upload')}
             className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
               mode === 'upload'
@@ -92,7 +80,22 @@ export function FilePickerField({
             }`}
           >
             <UploadCloud className="h-3.5 w-3.5" />
-            Upload File
+            Upload from Computer
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('incoming')
+              if (incomingFiles.length === 0) onRefreshIncoming()
+            }}
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
+              mode === 'incoming'
+                ? 'bg-white text-stone-900 shadow-xs'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            <HardDrive className="h-3.5 w-3.5" />
+            Server Incoming Folder
           </button>
         </div>
       </div>
@@ -209,7 +212,7 @@ export function FilePickerField({
             <p className="text-xs font-medium text-stone-700">
               {uploading
                 ? `Uploading to Server (${uploadPct}%)...`
-                : `Drag & drop ${kind} file here, or click to browse`}
+                : `Drag & drop ${kind} file from your computer here, or click to browse`}
             </p>
             {uploading && (
               <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-stone-200">

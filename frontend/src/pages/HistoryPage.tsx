@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ExternalLink, RefreshCw, RotateCcw } from 'lucide-react'
 import { api } from '../api'
 import { JobProgressModal } from '../components/JobProgressModal'
+import { formatSpeakerDisplay, formatSpeakersDisplay } from '../constants/bible'
 import type { SermonJob } from '../types'
 
 function StatusBadge({ status }: { status: string }) {
@@ -96,13 +97,11 @@ export function HistoryPage() {
                     <StatusBadge status={job.status} />
                   </div>
                   <p className="text-xs text-stone-500">
-                    {job.sermon_date} ·{' '}
-                    {job.speaker_title &&
-                    !job.speaker_name
-                      .toLowerCase()
-                      .startsWith(`${job.speaker_title.toLowerCase()} `)
-                      ? `${job.speaker_title} ${job.speaker_name}`
-                      : job.speaker_name}
+                    {job.sermon_date}
+                    {job.sermon_time ? ` ${job.sermon_time}` : ''} ·{' '}
+                    {job.speakers && job.speakers.length > 0
+                      ? formatSpeakersDisplay(job.speakers)
+                      : formatSpeakerDisplay(job.speaker_name, job.speaker_title)}
                     {job.playlist_name ? ` · Series: ${job.playlist_name}` : ''}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-stone-600">

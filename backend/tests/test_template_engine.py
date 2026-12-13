@@ -5,8 +5,12 @@ from datetime import date
 from app.template_engine import (
     DEFAULT_CHURCH_NAME,
     DEFAULT_FOOTER_TEMPLATE,
+    format_date_nucleus,
     format_date_youtube,
+    format_scriptures_youtube,
     format_speaker_display,
+    format_speakers_display,
+    format_time_nucleus,
     most_recent_sunday,
     render_youtube_description,
     render_youtube_title,
@@ -106,3 +110,74 @@ def test_speaker_title_formatting():
         footer="---",
     )
     assert desc.startswith("Speaker: Pastor Kristy Harrison\nDate: 12/13/2026")
+
+
+def test_format_speakers_display_multiple():
+    assert format_speakers_display([{"name": "Kristy Harrison", "title": "Pastor"}]) == (
+        "Pastor Kristy Harrison"
+    )
+    assert (
+        format_speakers_display(
+            [
+                {"name": "Kristy Harrison", "title": "Pastor"},
+                {"name": "Katie Stevens", "title": ""},
+            ]
+        )
+        == "Pastor Kristy Harrison & Katie Stevens"
+    )
+    assert (
+        format_speakers_display(
+            [
+                {"name": "Alice Smith", "title": "Dr."},
+                {"name": "Bob Jones", "title": ""},
+                {"name": "Katie Stevens", "title": ""},
+            ]
+        )
+        == "Dr. Alice Smith, Bob Jones & Katie Stevens"
+    )
+    assert format_speakers_display([]) == ""
+
+
+def test_format_scriptures_youtube_and_nucleus_date_time():
+    assert (
+        format_scriptures_youtube(
+            [
+                {"version": "NIV", "book": "Galatians", "chapter": "6", "verse": "7-10"},
+                {"version": "ESV", "book": "Romans", "chapter": "8", "verse": ""},
+            ]
+        )
+        == "Galatians 6:7-10; Romans 8"
+    )
+    assert format_date_nucleus("2026-01-04") == "01/04/2026"
+    assert format_time_nucleus("09:00") == ("09:00", "am")
+    assert format_time_nucleus("12:00") == ("12:00", "pm")
+    assert format_time_nucleus("13:30") == ("01:30", "pm")
+    assert format_time_nucleus("00:15") == ("12:15", "am")
+
+
+def test_render_youtube_description_multi_speaker_and_structured_scriptures():
+    desc = render_youtube_description(
+        speaker="",
+        date_iso="2026-12-13",
+        description="United in faith.",
+        scripture="",
+        footer="---",
+        speakers=[
+            {"name": "Kristy Harrison", "title": "Pastor"},
+            {"name": "Katie Stevens", "title": ""},
+        ],
+        scriptures=[
+            {"version": "NIV", "book": "Galatians", "chapter": "6", "verse": "7-10"},
+            {"version": "NIV", "book": "Romans", "chapter": "8", "verse": "1-4"},
+        ],
+    )
+    assert desc == (
+        "Speaker: Pastor Kristy Harrison & Katie Stevens\n"
+        "Date: 12/13/2026\n"
+        "\n"
+        "United in faith.\n"
+        "\n"
+        "Key Scripture: Galatians 6:7-10; Romans 8:1-4\n"
+        "\n"
+        "---"
+    )

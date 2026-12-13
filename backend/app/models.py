@@ -60,6 +60,19 @@ class SpeakerResponse(BaseModel):
     created_at: str
 
 
+class SpeakerInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=60)
+    is_guest: bool = False
+
+
+class ScriptureRef(BaseModel):
+    version: str = Field(default="NIV", max_length=20)
+    book: str = Field(min_length=1, max_length=60)
+    chapter: str = Field(min_length=1, max_length=16)
+    verse: str = Field(default="", max_length=32)
+
+
 class IncomingFileItem(BaseModel):
     relative_path: str
     name: str
@@ -81,6 +94,11 @@ class PublicSettingsResponse(BaseModel):
     footer_template: str
     youtube_default_visibility: Literal["private", "unlisted", "public"]
     default_sermon_date: str
+    nucleus_default_privacy: Literal["public", "hidden", "private"] = "public"
+    nucleus_default_service_time: str = "09:00"
+    nucleus_default_bible_version: str = "NIV"
+    nucleus_default_playlist_position: Literal["Add to Bottom", "Add to Top"] = "Add to Bottom"
+    nucleus_include_in_podcast_default: bool = True
 
 
 class AdminSettingsResponse(BaseModel):
@@ -90,13 +108,24 @@ class AdminSettingsResponse(BaseModel):
     nucleus_url: str
     nucleus_email: str
     has_nucleus_password: bool
+    nucleus_default_privacy: Literal["public", "hidden", "private"] = "public"
+    nucleus_default_service_time: str = "09:00"
+    nucleus_default_bible_version: str = "NIV"
+    nucleus_default_playlist_position: Literal["Add to Bottom", "Add to Top"] = "Add to Bottom"
+    nucleus_include_in_podcast_default: bool = True
     youtube_client_id: str
     has_youtube_client_secret: bool
     has_youtube_token: bool
     incoming_dir: str
     archive_dir: str
+    archive_video_dir: str = ""
+    archive_audio_dir: str = ""
+    archive_thumbnail_dir: str = ""
     effective_incoming_dir: str
     effective_archive_dir: str
+    effective_archive_video_dir: str = ""
+    effective_archive_audio_dir: str = ""
+    effective_archive_thumbnail_dir: str = ""
     storage_root_dir: str
     incoming_storage_type: str = "local"
     incoming_smb_host: str = ""
@@ -111,6 +140,9 @@ class AdminSettingsResponse(BaseModel):
     archive_smb_port: str = "445"
     archive_smb_share: str = ""
     archive_smb_path: str = ""
+    archive_video_smb_path: str = ""
+    archive_audio_smb_path: str = ""
+    archive_thumbnail_smb_path: str = ""
     archive_smb_username: str = ""
     has_archive_smb_password: bool = False
     archive_smb_domain: str = ""
@@ -123,10 +155,18 @@ class AdminSettingsUpdate(BaseModel):
     nucleus_url: str | None = None
     nucleus_email: str | None = None
     nucleus_password: str | None = None
+    nucleus_default_privacy: Literal["public", "hidden", "private"] | None = None
+    nucleus_default_service_time: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    nucleus_default_bible_version: str | None = None
+    nucleus_default_playlist_position: Literal["Add to Bottom", "Add to Top"] | None = None
+    nucleus_include_in_podcast_default: bool | None = None
     youtube_client_id: str | None = None
     youtube_client_secret: str | None = None
     incoming_dir: str | None = None
     archive_dir: str | None = None
+    archive_video_dir: str | None = None
+    archive_audio_dir: str | None = None
+    archive_thumbnail_dir: str | None = None
     incoming_storage_type: Literal["local", "smb"] | None = None
     incoming_smb_host: str | None = None
     incoming_smb_port: str | None = None
@@ -140,6 +180,9 @@ class AdminSettingsUpdate(BaseModel):
     archive_smb_port: str | None = None
     archive_smb_share: str | None = None
     archive_smb_path: str | None = None
+    archive_video_smb_path: str | None = None
+    archive_audio_smb_path: str | None = None
+    archive_thumbnail_smb_path: str | None = None
     archive_smb_username: str | None = None
     archive_smb_password: str | None = None
     archive_smb_domain: str | None = None
@@ -179,15 +222,22 @@ class YouTubeExchangeCodeRequest(BaseModel):
 class JobCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     sermon_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
-    speaker_name: str = Field(min_length=1, max_length=120)
+    sermon_time: str = Field(default="09:00", pattern=r"^\d{2}:\d{2}$")
+    speaker_name: str = Field(default="", max_length=120)
     speaker_title: str = Field(default="", max_length=60)
+    speakers: list[SpeakerInput] = Field(default_factory=list)
     is_guest_speaker: bool = False
     scripture: str = ""
+    scriptures: list[ScriptureRef] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
     description: str = ""
     playlist_id: str = ""
     playlist_name: str = ""
     create_new_playlist: bool = False
     visibility: Literal["private", "unlisted", "public"] = "private"
+    nucleus_privacy: Literal["public", "hidden", "private"] = "public"
+    nucleus_playlist_position: Literal["Add to Bottom", "Add to Top"] = "Add to Bottom"
+    nucleus_include_in_podcast: bool = True
     video_source: Literal["incoming", "upload"]
     video_ref: str = Field(min_length=1)
     audio_source: Literal["incoming", "upload"]
@@ -213,15 +263,22 @@ class JobResponse(BaseModel):
     progress_percent: int
     title: str
     sermon_date: str
+    sermon_time: str = "09:00"
     speaker_name: str
     speaker_title: str = ""
+    speakers: list[SpeakerInput] = Field(default_factory=list)
     is_guest_speaker: bool
     scripture: str
+    scriptures: list[ScriptureRef] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
     description: str
     playlist_id: str
     playlist_name: str
     create_new_playlist: bool
     visibility: str
+    nucleus_privacy: str = "public"
+    nucleus_playlist_position: str = "Add to Bottom"
+    nucleus_include_in_podcast: bool = True
     video_source: str
     video_path: str
     audio_source: str
@@ -240,6 +297,7 @@ class JobResponse(BaseModel):
     archive_dir: str
     archive_video_path: str
     archive_audio_path: str
+    archive_thumbnail_path: str = ""
     archive_error: str
     logs: list[JobLogEntry]
     screenshots: list[str]

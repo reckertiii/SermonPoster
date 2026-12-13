@@ -503,6 +503,7 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
         "NIRV: New International Reader's Version",
         "NIV: New International Version",
         "NIVUK: New International Version - UK",
+        "NLT: New Living Translation",
         "ESV: English Standard Version",
     ]
     book_options = ["James", "John", "1 John"]
@@ -534,8 +535,8 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
 
         def _resolve_index(self, pos: int):
             if self.kind == "card_chain":
-                has_scripture, has_add = self.payload
-                return (has_scripture, has_add, pos)
+                has_scripture, has_add, excludes_media = self.payload
+                return (has_scripture, has_add, excludes_media, pos)
             if self.kind == "num_inputs_group":
                 items = [
                     (idx, col)
@@ -546,7 +547,6 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
             if self.kind == "trigger_query":
                 field = self.payload
                 key = f"{field}_label"
-                # Prefer unfilled rows or return matching row
                 matches = [
                     idx
                     for idx, row in enumerate(self.state.rows)
@@ -575,15 +575,19 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
                 return FakeScriptureElement(self.state, "num_input", items[index])
             return self
 
-        def filter(self, has=None, has_text=None, **_kwargs):
+        def filter(self, has=None, has_not=None, has_text=None, **_kwargs):
             if self.kind == "card_chain":
-                has_scripture, has_add = self.payload
+                has_scripture, has_add, excludes_media = self.payload
                 if isinstance(has, FakeScriptureElement):
                     if has.kind == "marker_scripture":
                         has_scripture = True
                     elif has.kind == "marker_add_another":
                         has_add = True
-                return FakeScriptureElement(self.state, "card_chain", (has_scripture, has_add))
+                if isinstance(has_not, FakeScriptureElement) and has_not.kind == "marker_media":
+                    excludes_media = True
+                return FakeScriptureElement(
+                    self.state, "card_chain", (has_scripture, has_add, excludes_media)
+                )
             if self.kind == "option_list":
                 opts = list(self.payload or [])
                 if isinstance(has_text, str):
@@ -596,9 +600,8 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
         def locator(self, selector: str):
             sel = selector.lower()
             if self.kind == "card_chain":
-                has_scripture, has_add, pos = self.payload
-                # Bug regression guard: inner header <div> has "Scripture" WITHOUT "Add Another"
-                if has_scripture and not has_add and pos == -1:
+                has_scripture, has_add, excludes_media, pos = self.payload
+                if has_scripture and (not has_add or not excludes_media) and pos == -1:
                     return FakeScriptureElement(self.state, "header_only", selector)
                 if "add another" in sel:
                     return FakeScriptureElement(self.state, "add_another_btn")
@@ -612,18 +615,22 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
                     return FakeScriptureElement(self.state, "any_combobox")
                 if 'not([role="combobox"])' in sel:
                     return FakeScriptureElement(self.state, "num_inputs_group")
+            if self.kind == "menu_scope":
+                opts = self._current_filtered_options()
+                return FakeScriptureElement(self.state, "option_list", opts)
             return self.page_locator_fallback(selector)
 
         def page_locator_fallback(self, selector: str):
             sel = selector.lower()
             if 'placeholder*="search"' in sel or 'type="search"' in sel:
                 return FakeScriptureElement(self.state, "missing")
+            if '[role="listbox"]' in sel and 'aria-expanded="true"' in sel:
+                return FakeScriptureElement(self.state, "open_combobox")
+            if '[role="listbox"]' in sel and '[role="option"]' not in sel:
+                return FakeScriptureElement(self.state, "menu_scope")
             if 'aria-expanded="true"' in sel:
                 return FakeScriptureElement(self.state, "open_combobox")
             if 'role="option"' in sel or "option" in sel:
-                opts = self._current_filtered_options()
-                return FakeScriptureElement(self.state, "option_list", opts)
-            if selector in ("div, li, button",):
                 opts = self._current_filtered_options()
                 return FakeScriptureElement(self.state, "option_list", opts)
             return FakeScriptureElement(self.state, "missing")
@@ -636,9 +643,11 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
                 return FakeScriptureElement(self.state, "trigger_query", "version")
             if "Choose book" in s:
                 return FakeScriptureElement(self.state, "trigger_query", "book")
-            opts = self._current_filtered_options()
-            matched = [o for o in opts if (o == s if exact else s.lower() in o.lower())]
-            return FakeScriptureElement(self.state, "option_list", matched)
+            if self.kind == "menu_scope":
+                opts = self._current_filtered_options()
+                matched = [o for o in opts if (o == s if exact else s.lower() in o.lower())]
+                return FakeScriptureElement(self.state, "option_list", matched)
+            return FakeScriptureElement(self.state, "missing")
 
         def _current_filtered_options(self) -> list[str]:
             if not self.state.open_field:
@@ -660,8 +669,8 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
             if self.kind in ("missing", "header_only"):
                 raise PlaywrightTimeoutError("element not present")
             if self.kind == "card_chain":
-                has_scripture, has_add, _ = self.payload
-                if has_scripture and has_add:
+                has_scripture, has_add, excludes_media, _ = self.payload
+                if has_scripture and has_add and excludes_media:
                     return None
                 raise PlaywrightTimeoutError("card missing")
             if self.kind == "open_combobox":
@@ -765,13 +774,13 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
                 return FakeScriptureElement(self.state, "marker_scripture")
             if "Add Another" in s:
                 return FakeScriptureElement(self.state, "marker_add_another")
-            opts = FakeScriptureElement(self.state, "option_list")._current_filtered_options()
-            matched = [o for o in opts if (o == s if exact else s.lower() in o.lower())]
-            return FakeScriptureElement(self.state, "option_list", matched)
+            if "Media Sources" in s:
+                return FakeScriptureElement(self.state, "marker_media")
+            return FakeScriptureElement(self.state, "missing")
 
         def locator(self, selector: str):
             if selector == "section, div":
-                return FakeScriptureElement(self.state, "card_chain", (False, False))
+                return FakeScriptureElement(self.state, "card_chain", (False, False, False))
             return FakeScriptureElement(self.state, "page").page_locator_fallback(selector)
 
     fake_page = FakeScripturePage()
@@ -779,7 +788,7 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
     await nucleus._fill_scripture_rows(
         fake_page,
         [
-            {"version": "NIV", "book": "James", "chapter": "5", "verse": "7-10"},
+            {"version": "NLT", "book": "James", "chapter": "5", "verse": "7-12"},
             {"version": "ESV", "book": "John", "chapter": "3", "verse": "16"},
         ],
         logs.append,
@@ -794,9 +803,9 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
     ]
     assert len(fake_page.state.rows) == 2
     assert fake_page.state.rows[0] == {
-        "version_label": "NIV: New International Version",
+        "version_label": "NLT: New Living Translation",
         "book_label": "James",
-        "version": "NIV: New International Version",
+        "version": "NLT: New Living Translation",
         "book": "James",
         "chapter": "5",
         "verse": "7",
@@ -811,4 +820,83 @@ async def test_nucleus_fill_scripture_rows_clicks_add_another_and_focuses_open_c
     }
     assert ("0:chapter", "Tab") in fake_page.state.pressed_keys
     assert ("1:verse", "Tab") in fake_page.state.pressed_keys
+    assert any("clicked '+ Add Another'" in msg for msg in logs)
+    assert any("Scripture #1 filled -> version_ok=True, book_ok=True" in msg for msg in logs)
+    assert any("Scripture #2 filled -> version_ok=True, book_ok=True" in msg for msg in logs)
     assert not any("Could not" in msg or "skipping" in msg for msg in logs)
+
+
+async def test_nucleus_dropdown_does_not_click_unrelated_page_text():
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    unrelated_clicks: list[str] = []
+
+    class ClosedMenuLocator:
+        def __init__(self, kind: str, selector: str = ""):
+            self.kind = kind
+            self.selector = selector
+
+        @property
+        def first(self):
+            return self
+
+        @property
+        def last(self):
+            return self
+
+        def filter(self, **_kwargs):
+            return self
+
+        def locator(self, selector: str):
+            return ClosedMenuLocator("missing", selector)
+
+        def get_by_text(self, text, exact=False):
+            if self.kind == "page" and str(text) == "James":
+                return ClosedMenuLocator("unrelated_page_text", str(text))
+            return ClosedMenuLocator("missing", str(text))
+
+        async def scroll_into_view_if_needed(self):
+            return None
+
+        async def wait_for(self, state="visible", timeout=0):
+            if self.kind in ("trigger", "unrelated_page_text"):
+                return None
+            raise PlaywrightTimeoutError(f"closed/missing: {self.selector}")
+
+        async def click(self, timeout=0, force=False):
+            if self.kind == "unrelated_page_text":
+                unrelated_clicks.append(self.selector)
+                raise AssertionError("Dropdown helper clicked unrelated text outside menu!")
+
+    class FakeContainer:
+        def locator(self, selector: str):
+            if "choose book" in selector.lower():
+                return ClosedMenuLocator("trigger", selector)
+            return ClosedMenuLocator("missing", selector)
+
+    class FakeKeyboard:
+        async def type(self, text: str, delay=0):
+            return None
+
+    class ClosedMenuPage:
+        def __init__(self):
+            self.keyboard = FakeKeyboard()
+
+        async def wait_for_timeout(self, ms):
+            return None
+
+        def locator(self, selector: str):
+            return ClosedMenuLocator("missing", selector)
+
+        def get_by_text(self, text, exact=False):
+            return ClosedMenuLocator("page").get_by_text(text, exact=exact)
+
+    ok = await nucleus._select_dropdown_option(
+        ClosedMenuPage(),
+        FakeContainer(),
+        "Choose book",
+        "James",
+        match_prefix_colon=False,
+    )
+    assert ok is False
+    assert unrelated_clicks == []

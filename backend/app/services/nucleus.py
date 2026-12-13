@@ -489,6 +489,14 @@ async def _click_if_visible(
         return False
 
 
+async def _is_visible_quick(loc: Locator, timeout_ms: int = 400) -> bool:
+    try:
+        await loc.wait_for(state="visible", timeout=timeout_ms)
+        return True
+    except PlaywrightTimeoutError:
+        return False
+
+
 async def _focus_combobox_and_type(
     page: Page, input_loc: Locator | None, text: str
 ) -> None:
@@ -563,9 +571,27 @@ async def _select_dropdown_option(
     trigger = container.locator(
         f'button:has-text("{placeholder_or_label}"), [role="combobox"]:has-text("{placeholder_or_label}"), :text("{placeholder_or_label}")'
     ).last
-    if not await _click_if_visible(trigger, timeout_ms=3000, force=True):
+    clicked_trigger = await _click_if_visible(trigger, timeout_ms=2000, force=False)
+    if not clicked_trigger:
+        clicked_trigger = await _click_if_visible(trigger, timeout_ms=1500, force=True)
+    if not clicked_trigger:
         return False
     await page.wait_for_timeout(350)
+
+    menu_open = await _is_visible_quick(
+        page.locator(
+            '[role="listbox"], [id*="-listbox"], [role="option"], [id*="-option-"], input[aria-expanded="true"]'
+        ).first,
+        timeout_ms=400,
+    )
+    if not menu_open:
+        control_loc = (
+            container.locator('[class*="control" i]')
+            .filter(has_text=placeholder_or_label)
+            .last
+        )
+        if await _click_if_visible(control_loc, timeout_ms=1200, force=True):
+            await page.wait_for_timeout(350)
 
     search_input = page.locator(
         'input[placeholder*="search" i]:visible, input[type="search"]:visible'
@@ -591,31 +617,44 @@ async def _select_dropdown_option(
         await page.keyboard.type(desired_value, delay=15)
         await page.wait_for_timeout(350)
 
-    opt_sel = '[role="option"], [id*="-option-"], [role="listbox"] > *, [class*="option" i]'
+    opt_sel = (
+        '[role="option"], [id*="-option-"], [role="listbox"] > *, '
+        '[id*="-listbox"] > *, [class*="menu" i] [class*="option" i]'
+    )
+    menu_scope = page.locator('[role="listbox"], [id*="-listbox"], [class*="menu" i]').last
+
+    async def _click_option(loc: Locator, timeout_ms: int = 1200) -> bool:
+        try:
+            await loc.wait_for(state="attached", timeout=timeout_ms)
+            try:
+                await loc.scroll_into_view_if_needed()
+            except Exception:
+                pass
+            await loc.click(timeout=max(timeout_ms, 2000), force=True)
+            return True
+        except PlaywrightTimeoutError:
+            return False
+
     if match_prefix_colon:
         pattern = re.compile(rf"^\s*{re.escape(desired_value)}\s*:", re.I)
-        opt = page.locator(opt_sel).filter(has_text=pattern).first
-        if await _click_if_visible(opt, timeout_ms=1500, force=True):
+        if await _click_option(page.locator(opt_sel).filter(has_text=pattern).first):
             return True
-        broad = page.locator("div, li, button").filter(has_text=pattern).last
-        if await _click_if_visible(broad, timeout_ms=1500, force=True):
+        if await _click_option(menu_scope.locator("div, li, button").filter(has_text=pattern).last):
             return True
 
     exact_pat = re.compile(rf"^\s*{re.escape(desired_value)}\s*$", re.I)
-    exact_role = page.locator(opt_sel).filter(has_text=exact_pat).first
-    if await _click_if_visible(exact_role, timeout_ms=1500, force=True):
+    if await _click_option(page.locator(opt_sel).filter(has_text=exact_pat).first):
+        return True
+    if await _click_option(menu_scope.get_by_text(desired_value, exact=True).last):
         return True
 
-    exact_opt = page.get_by_text(desired_value, exact=True).last
-    if await _click_if_visible(exact_opt, timeout_ms=1500, force=True):
+    if await _click_option(
+        page.locator(opt_sel).filter(has_text=desired_value).first, timeout_ms=1000
+    ):
         return True
-
-    partial_role = page.locator(opt_sel).filter(has_text=desired_value).first
-    if await _click_if_visible(partial_role, timeout_ms=1200, force=True):
-        return True
-
-    partial_opt = page.get_by_text(desired_value, exact=False).last
-    return await _click_if_visible(partial_opt, timeout_ms=1200, force=True)
+    return await _click_option(
+        menu_scope.get_by_text(desired_value, exact=False).last, timeout_ms=1000
+    )
 
 
 async def _fill_wizard_steps(
@@ -703,10 +742,24 @@ async def _fill_wizard_steps(
         await privacy_heading.wait_for(state="visible", timeout=8000)
         privacy = str(job.get("nucleus_privacy") or "public").strip().capitalize()
         log_cb(f"Setting Nucleus privacy to '{privacy}'...")
-        card = page.get_by_text(privacy, exact=True).first
-        await _click_if_visible(card, timeout_ms=3000)
-        await page.wait_for_timeout(400)
-        await _click_continue(page, selectors, timeout_ms)
+        privacy_box = (
+            page.locator("div, section, form")
+            .filter(has=page.get_by_text(privacy, exact=True))
+            .filter(has=page.locator('button:has-text("Continue")'))
+            .last
+        )
+        if not await _is_visible_quick(privacy_box, timeout_ms=1200):
+            card = page.get_by_text(privacy, exact=True).first
+            await _click_if_visible(card, timeout_ms=3000)
+            await page.wait_for_timeout(400)
+        cont_scope = privacy_box if await _is_visible_quick(privacy_box) else None
+        await _click_continue(page, selectors, timeout_ms, container=cont_scope)
+        try:
+            await privacy_heading.wait_for(state="hidden", timeout=6000)
+        except PlaywrightTimeoutError:
+            retry_btn = page.locator('button:has-text("Continue"):not([disabled]) >> visible=true').first
+            if await _click_if_visible(retry_btn, timeout_ms=2000, force=True):
+                await page.wait_for_timeout(1200)
     except PlaywrightTimeoutError:
         pass
 
@@ -981,6 +1034,7 @@ async def _fill_scripture_rows(
         page.locator("section, div")
         .filter(has=page.get_by_text("Scripture", exact=True))
         .filter(has=page.get_by_text("Add Another", exact=False))
+        .filter(has_not=page.get_by_text("Media Sources", exact=False))
         .last
     )
     try:
@@ -1014,11 +1068,13 @@ async def _fill_scripture_rows(
                 'button:has-text("+ Add Another"), [role="button"]:has-text("+ Add Another"), '
                 'button:has-text("Add Another"), [role="button"]:has-text("Add Another")'
             ).last
-            clicked_add = await _click_if_visible(add_btn, timeout_ms=3000, force=True)
+            clicked_add = await _click_if_visible(add_btn, timeout_ms=2000, force=False)
+            if not clicked_add:
+                clicked_add = await _click_if_visible(add_btn, timeout_ms=2000, force=True)
             if not clicked_add:
                 clicked_add = await _click_if_visible(
                     scripture_card.get_by_text("Add Another", exact=False).last,
-                    timeout_ms=2500,
+                    timeout_ms=2000,
                     force=True,
                 )
             if not clicked_add:
@@ -1032,6 +1088,19 @@ async def _fill_scripture_rows(
             except PlaywrightTimeoutError:
                 pass
             await page.wait_for_timeout(400)
+            after_inputs = await num_inputs.count()
+            if after_inputs == existing_inputs:
+                if await _click_if_visible(
+                    scripture_card.get_by_text("+ Add Another", exact=False).last,
+                    timeout_ms=1500,
+                    force=True,
+                ):
+                    await page.wait_for_timeout(500)
+                    after_inputs = await num_inputs.count()
+            log_cb(
+                f"Scripture #{idx}: clicked '+ Add Another' "
+                f"(visible inputs: {existing_inputs} -> {after_inputs})"
+            )
 
         ver_ok = await _select_dropdown_option(
             page, scripture_card, "Choose version", version, match_prefix_colon=True
@@ -1049,22 +1118,30 @@ async def _fill_scripture_rows(
 
         # Chapter & Verse inputs in the newly added last row
         count = await num_inputs.count()
-        if count >= 2:
-            chap_loc = num_inputs.nth(count - 2)
-            verse_loc = num_inputs.nth(count - 1)
-            chap_type = await chap_loc.get_attribute("type") or "text"
-            norm_chap = _normalize_verse_for_input(chapter, chap_type)
-            if norm_chap:
-                await chap_loc.click(force=True)
-                await chap_loc.fill(norm_chap)
-                await chap_loc.press("Tab")
-            if verse:
-                verse_type = await verse_loc.get_attribute("type") or "text"
-                norm_verse = _normalize_verse_for_input(verse, verse_type)
-                if norm_verse:
-                    await verse_loc.click(force=True)
-                    await verse_loc.fill(norm_verse)
-                    await verse_loc.press("Tab")
+        if count < 2:
+            log_cb(f"Scripture #{idx}: expected Chapter/Verse inputs, found {count}.")
+            continue
+
+        chap_loc = num_inputs.nth(count - 2)
+        verse_loc = num_inputs.nth(count - 1)
+        chap_type = await chap_loc.get_attribute("type") or "text"
+        filled_chap = _normalize_verse_for_input(chapter, chap_type)
+        if filled_chap:
+            await chap_loc.click(force=True)
+            await chap_loc.fill(filled_chap)
+            await chap_loc.press("Tab")
+        filled_verse = ""
+        if verse:
+            verse_type = await verse_loc.get_attribute("type") or "text"
+            filled_verse = _normalize_verse_for_input(verse, verse_type)
+            if filled_verse:
+                await verse_loc.click(force=True)
+                await verse_loc.fill(filled_verse)
+                await verse_loc.press("Tab")
+        log_cb(
+            f"Scripture #{idx} filled -> version_ok={ver_ok}, book_ok={book_ok}, "
+            f"chapter='{filled_chap}', verse='{filled_verse}'"
+        )
 
     await page.wait_for_timeout(700)
 
@@ -1133,6 +1210,25 @@ async def _find_last_visible_locator(
         except PlaywrightTimeoutError:
             continue
     return None
+
+
+async def _wait_for_editor_autosave(
+    page: Page, log_cb: Callable[[str], None]
+) -> None:
+    """Give Nucleus auto-save debounce and background PATCH request time to finish."""
+    await page.wait_for_timeout(1500)
+    saving_loc = page.get_by_text(re.compile(r"\bSaving\b", re.I)).first
+    try:
+        await saving_loc.wait_for(state="visible", timeout=1000)
+        log_cb("Waiting for Nucleus auto-save to finish...")
+        await saving_loc.wait_for(state="hidden", timeout=6000)
+    except PlaywrightTimeoutError:
+        pass
+    try:
+        await page.wait_for_load_state("networkidle", timeout=4000)
+    except PlaywrightTimeoutError:
+        pass
+    await page.wait_for_timeout(500)
 
 
 async def publish_sermon(
@@ -1215,6 +1311,12 @@ async def publish_sermon(
             topics = job.get("topics") or []
             if isinstance(topics, list) and topics:
                 await _fill_topics(page, [str(t) for t in topics], log_cb)
+
+            await _wait_for_editor_autosave(page, log_cb)
+            editor_shot = await _capture_screenshot(
+                page, screenshot_dir, "nucleus_editor_before_publish.png"
+            )
+            screenshots.append(editor_shot)
 
             log_cb("Publishing sermon on Nucleus...")
             pre_publish_url = page.url
